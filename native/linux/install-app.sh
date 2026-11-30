@@ -45,6 +45,7 @@ mkdir -p "$BIN_DIR" "$APP_DIR" "$DESKTOP_DIR" "$ICON_DIR"
 install -m 755 "$ROOT/native/linux/bin/littleboy-ai" "$BINARY"
 install -m 644 "$ROOT/native/linux/app/littleboy_app.py" "$APP_FILE"
 install -m 644 "$ROOT/littlebit_launcher/static/icon-192.png" "$ICON"
+install -m 644 "$ROOT/littlebit_launcher/static/icon-192.png" "$APP_DIR/icon-192.png"
 
 printf -v ROOT_Q '%q' "$ROOT"
 printf -v BIN_Q '%q' "$BINARY"

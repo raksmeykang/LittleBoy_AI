@@ -26,6 +26,11 @@ APP_NAME = "LittleBoy AI"
 DEFAULT_URL = "http://127.0.0.1:8765/"
 APP_ID = "ai.littleboy.launcher"
 
+# Title bars, task switchers and process listings should show the app name,
+# not the Python script filename used to launch the window.
+GLib.set_application_name(APP_NAME)
+GLib.set_prgname("littleboy-ai")
+
 
 def launcher_binary() -> str:
     configured = os.environ.get("LITTLEBIT_LAUNCHER_BINARY", "")
@@ -49,6 +54,7 @@ class LittleBoyApp(Gtk.Application):
         self.window: Gtk.ApplicationWindow | None = None
         self.webview: WebKit2.WebView | None = None
         self.update_button: Gtk.Button | None = None
+        self.tray: Gtk.StatusIcon | None = None
         self.update_available = False
 
     def do_activate(self) -> None:
@@ -64,9 +70,14 @@ class LittleBoyApp(Gtk.Application):
         icon = icon_file()
         if os.path.isfile(icon):
             try:
-                window.set_icon(GdkPixbuf.Pixbuf.new_from_file(icon))
+                pixbuf = GdkPixbuf.Pixbuf.new_from_file(icon)
+                Gtk.Window.set_default_icon(pixbuf)
+                window.set_icon(pixbuf)
             except Exception:
                 pass
+        # Match the desktop entry so docks/task switchers use the app icon.
+        window.set_wmclass("littleboy-ai", APP_NAME)
+        window.connect("delete-event", self.on_window_delete)
 
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
@@ -106,11 +117,67 @@ class LittleBoyApp(Gtk.Application):
         window.add(box)
         window.show_all()
 
+        self.tray = self.build_tray(icon)
+        if self.tray is not None:
+            self.hold()  # keep the app alive when the window is hidden to tray
+
         threading.Thread(target=self.run_cli, args=("start",), daemon=True).start()
 
     def set_busy(self, busy: bool) -> None:
         if self.update_button is not None:
             self.update_button.set_sensitive(not busy)
+
+    def build_tray(self, icon: str) -> Gtk.StatusIcon | None:
+        """Create a tray icon; return None when the desktop has no status area."""
+        try:
+            if icon and os.path.isfile(icon):
+                tray = Gtk.StatusIcon.new_from_file(icon)
+            else:
+                tray = Gtk.StatusIcon.new_from_icon_name("littleboy-ai")
+            tray.set_tooltip_text(APP_NAME)
+            tray.connect("activate", self.on_tray_activate)
+            tray.connect("popup-menu", self.on_tray_popup)
+            return tray
+        except Exception:  # noqa: BLE001 - tray is optional
+            return None
+
+    def on_window_delete(self, _window: Gtk.Window, _event: object) -> bool:
+        """Minimize to the tray instead of quitting when a tray is available."""
+        if self.tray is None or self.window is None:
+            return False
+        self.window.hide()
+        return True
+
+    def on_tray_activate(self, *_args: object) -> None:
+        if self.window is None:
+            return
+        if self.window.get_visible():
+            self.window.hide()
+        else:
+            self.window.show_all()
+            self.window.present()
+
+    def on_tray_popup(self, _icon: Gtk.StatusIcon, button: int, activate_time: int) -> None:
+        menu = Gtk.Menu()
+        show = Gtk.MenuItem(label="Show / Hide LittleBoy AI")
+        show.connect("activate", self.on_tray_activate)
+        menu.append(show)
+        update = Gtk.MenuItem(label="Check for update")
+        update.connect("activate", self.on_update)
+        menu.append(update)
+        quit_item = Gtk.MenuItem(label="Quit LittleBoy AI")
+        quit_item.connect("activate", lambda _item: self.quit_from_tray())
+        menu.append(quit_item)
+        menu.show_all()
+        menu.popup(None, None, None, None, button, activate_time)
+
+    def quit_from_tray(self) -> None:
+        if self.tray is not None:
+            self.tray.set_visible(False)
+            self.tray = None
+        if self.window is not None:
+            self.window.destroy()
+        self.release()
 
     def respond_js(self, token: str, result: dict) -> bool:
         """Resolve a window.littleboyHost promise from the embedded page."""

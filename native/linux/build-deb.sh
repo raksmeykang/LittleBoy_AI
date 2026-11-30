@@ -32,6 +32,8 @@ mkdir -p \
 install -m 755 "$BUILDDIR/bin/littleboy-ai" "$STAGE/usr/bin/littleboy-ai"
 install -m 644 "$BUILDDIR/app/littleboy_app.py" "$STAGE/usr/share/littleboy-ai/littleboy_app.py"
 install -m 644 "$ROOT/littlebit_launcher/static/icon-192.png" \
+  "$STAGE/usr/share/littleboy-ai/icon-192.png"
+install -m 644 "$ROOT/littlebit_launcher/static/icon-192.png" \
   "$STAGE/usr/share/icons/hicolor/192x192/apps/littleboy-ai.png"
 
 # Backend sources needed by docker compose to build the container image.
