@@ -87,7 +87,19 @@ class LittleBoyApp(Gtk.Application):
         settings = self.webview.get_settings()
         settings.set_property("enable-javascript", True)
         settings.set_property("enable-webgl", True)
-        self.webview.load_uri(self.url)
+        # Start with a local splash: the backend container may still be
+        # starting, and loading the PWA too early produces a WebKit error page
+        # that stays visible until the CLI-triggered reload.
+        self.webview.load_html(
+            "<!doctype html><meta charset='utf-8'>"
+            "<style>html,body{height:100%;margin:0;background:#14171c;color:#e8ecf1;"
+            "font:16px system-ui,sans-serif;display:grid;place-items:center}"
+            "div{text-align:center}.dot{display:inline-block;width:10px;height:10px;"
+            "border-radius:50%;background:#f0a020;margin-right:10px;"
+            "animation:pulse 1.2s infinite}@keyframes pulse{50%{opacity:.35}}</style>"
+            "<div><span class='dot'></span>Starting LittleBoy AI backend…</div>",
+            self.url,
+        )
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.pack_start(self.webview, True, True, 0)

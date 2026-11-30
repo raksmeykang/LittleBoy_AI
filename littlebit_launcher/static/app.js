@@ -60,6 +60,8 @@ const state = {
   logSource: null,
 };
 
+let reconnectTimer = null;
+
 /* ---------------------------------------------------------------- utilities */
 
 function hostOS() {
@@ -327,8 +329,30 @@ function applyPageFilters() {
   }
 }
 
+function markBackendOffline(text = "Backend unreachable — retrying…") {
+  $("#status-dot").className = "dot offline";
+  $("#status-text").textContent = text;
+  if (reconnectTimer) return;
+  reconnectTimer = setInterval(async () => {
+    try {
+      await api("/api/health");
+      clearInterval(reconnectTimer);
+      reconnectTimer = null;
+      await refreshAll();
+      toast("Backend connected", "ok");
+    } catch (_) { /* keep retrying while the container starts */ }
+  }, 2000);
+}
+
+function markBackendOnline() {
+  if (!reconnectTimer) return;
+  clearInterval(reconnectTimer);
+  reconnectTimer = null;
+}
+
 async function refreshAll() {
   try {
+    markBackendOnline();
     const [health, settings, models, catalog, downloads, engines, trainData, hardware, strata, comfy, comfyFolders, comfyOutputs] = await Promise.all([
       api("/api/health"), api("/api/settings"), api("/api/models"), api("/api/catalog"),
       api("/api/downloads"), api("/api/engines"), api("/api/train/presets"), api("/api/hardware"), api("/api/strata"),
@@ -373,15 +397,17 @@ async function refreshAll() {
     renderPaths();
     renderApi();
     applyPageFilters();
-  } catch (err) {
-    $("#status-dot").className = "dot offline";
-    $("#status-text").textContent = "Backend unreachable";
-    toast(`Could not reach backend: ${err.message}`, "error");
+  } catch (_) {
+    markBackendOffline();
   }
 }
 
 async function poll() {
   try {
+    if (reconnectTimer) {
+      await refreshAll();
+      return;
+    }
     const health = await api("/api/health");
     $("#status-text").textContent = `${health.platform} · ${health.model_count ?? state.models.length} model(s)`;
     const { base } = currentView();
@@ -402,7 +428,7 @@ async function poll() {
       renderJobs();
     }
   } catch (_) {
-    $("#status-dot").className = "dot offline";
+    markBackendOffline();
   }
 }
 
