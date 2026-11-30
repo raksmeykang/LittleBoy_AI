@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,50 @@ def folders(request: Request) -> dict[str, Any]:
         "folders": [
             {"name": name, "path": str(dirs[name]), "files": files, "count": len(files)}
             for name, files in scans.items()
+        ],
+    }
+
+
+@router.get("/storage")
+def storage(request: Request) -> dict[str, Any]:
+    settings = request.app.state.settings
+    root = comfy.models_root(settings)
+    return {
+        "path": str(root),
+        "configured": str(settings.comfyui_models_dir or ""),
+        "host_path": os.environ.get("LITTLEBIT_COMFY_MODELS_HOST_DIR", ""),
+        "exists": root.is_dir(),
+        "model_count": len(request.app.state.models.list()),
+    }
+
+
+@router.post("/scan")
+def scan_library(request: Request) -> dict[str, Any]:
+    settings = request.app.state.settings
+    root = comfy.models_root(settings)
+    if not root.is_dir():
+        raise HTTPException(400, f"ComfyUI models directory not found: {root}")
+    added: list[dict[str, Any]] = []
+    for folder, name, path in comfy.library_files(settings):
+        if request.app.state.models.find_path(path):
+            continue
+        model = request.app.state.models.register(
+            path,
+            name=Path(name).stem,
+            fmt="comfyui",
+            engine="comfyui",
+            source="scanned",
+            notes=f"Scanned from {root}",
+            comfy_folder=folder,
+        )
+        added.append(model.to_dict())
+    return {
+        "root": str(root),
+        "found": len(added),
+        "models": added,
+        "folders": [
+            {"name": name, "count": len(files)}
+            for name, files in comfy.scan_all(settings).items()
         ],
     }
 

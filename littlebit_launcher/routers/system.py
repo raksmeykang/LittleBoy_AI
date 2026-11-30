@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import webbrowser
 from typing import Any
 
 from fastapi import APIRouter, Request
 
 from .. import __version__
-from ..config import save_settings, system_info
+from .. import comfyui as comfy
+from ..config import models_dir, save_settings, system_info
 from ..engines import availability
 from ..engines.android import list_models as sidecar_models
 from ..hardware import detect as detect_hardware
@@ -37,6 +39,12 @@ def health(request: Request) -> dict[str, Any]:
                 "engine": settings.engine,
                 "default_model": settings.default_model,
                 "theme": settings.theme,
+            },
+            "storage": {
+                "llm_models_dir": str(models_dir(settings)),
+                "llm_models_host_dir": os.environ.get("LITTLEBIT_LLM_MODELS_HOST_DIR", ""),
+                "comfyui_models_dir": str(comfy.models_root(settings)),
+                "comfyui_models_host_dir": os.environ.get("LITTLEBIT_COMFY_MODELS_HOST_DIR", ""),
             },
             "model_count": len(request.app.state.models.list()),
             "download_jobs": len(request.app.state.models.jobs()),

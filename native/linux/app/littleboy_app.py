@@ -7,6 +7,7 @@ backend's PWA in a native WebKitGTK window. No external browser is involved.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -109,7 +110,10 @@ class LittleBoyApp(Gtk.Application):
         header.pack_end(self.status)
         window.set_titlebar(header)
 
-        self.webview = WebKit2.WebView()
+        content = WebKit2.UserContentManager()
+        content.register_script_message_handler("littleboy")
+        content.connect("script-message-received", self.on_script_message)
+        self.webview = WebKit2.WebView.new_with_user_content_manager(content)
         settings = self.webview.get_settings()
         settings.set_property("enable-javascript", True)
         settings.set_property("enable-webgl", True)
@@ -135,6 +139,94 @@ class LittleBoyApp(Gtk.Application):
             self.start_button.set_sensitive(not busy)
         if self.update_button is not None:
             self.update_button.set_sensitive(not busy)
+
+    def respond_js(self, token: str, result: dict) -> bool:
+        """Resolve a window.littleboyHost promise from the embedded page."""
+        if self.webview is None or not token.isalnum():
+            return False
+        payload = json.dumps(result)
+        self.webview.run_javascript(
+            f"if (window.littleboyResolve_{token}) window.littleboyResolve_{token}({payload});"
+        )
+        return False
+
+    @staticmethod
+    def message_payload(message: object) -> dict:
+        """Unpack a WebKit script message into the JSON object sent by app.js."""
+        try:
+            if hasattr(message, "get_js_value"):
+                text = message.get_js_value().to_json(0)
+                data = json.loads(text)
+                return data if isinstance(data, dict) else {}
+            value = message.get_parameters()  # type: ignore[attr-defined]
+            if hasattr(value, "unpack"):
+                value = value.unpack()
+            if isinstance(value, str):
+                return json.loads(value)
+            if isinstance(value, (list, tuple)):
+                for item in reversed(value):
+                    if isinstance(item, dict):
+                        return item
+                    if isinstance(item, str) and item.startswith("{"):
+                        return json.loads(item)
+            if isinstance(value, dict):
+                return value
+        except Exception:  # noqa: BLE001 - malformed messages are ignored
+            pass
+        return {}
+
+    def on_script_message(self, _content: object, message: object) -> None:
+        payload = self.message_payload(message)
+        action = str(payload.get("action") or "")
+        token = str(payload.get("token") or "")
+        if action == "pickDirectory":
+            self.pick_directory(str(payload.get("kind") or "llm"), token)
+        elif action == "mountDirectory":
+            threading.Thread(
+                target=self.mount_directory,
+                args=(str(payload.get("kind") or "llm"), str(payload.get("path") or ""), token),
+                daemon=True,
+            ).start()
+
+    def pick_directory(self, kind: str, token: str) -> None:
+        title = "Choose ComfyUI models folder" if kind == "media" else "Choose LLM models folder"
+        dialog = Gtk.FileChooserDialog(
+            title=title,
+            parent=self.window,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+            buttons=(
+                Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                Gtk.STOCK_OPEN, Gtk.ResponseType.ACCEPT,
+            ),
+        )
+        dialog.set_modal(True)
+        response = dialog.run()
+        path = dialog.get_filename() if response == Gtk.ResponseType.ACCEPT else ""
+        dialog.destroy()
+        GLib.idle_add(self.respond_js, token, {"path": path or ""})
+
+    def mount_directory(self, kind: str, path: str, token: str) -> None:
+        binary = launcher_binary()
+        if not binary or not path:
+            GLib.idle_add(self.respond_js, token, {"error": "Launcher or directory path missing"})
+            return
+        flag = "--media-dir" if kind == "media" else "--llm-dir"
+        container = "/host/comfy-models" if kind == "media" else "/host/llm-models"
+        try:
+            result = subprocess.run(
+                [binary, "mount-dirs", "--no-open", flag, path],
+                capture_output=True,
+                text=True,
+                timeout=420,
+                check=False,
+            )
+            if result.returncode != 0:
+                lines = [line for line in (result.stdout + result.stderr).splitlines() if line.strip()]
+                raise RuntimeError(lines[-1] if lines else "Could not mount the directory")
+        except Exception as exc:  # noqa: BLE001 - report launcher errors to the page
+            GLib.idle_add(self.respond_js, token, {"error": str(exc)})
+            return
+        GLib.idle_add(self.respond_js, token, {"containerPath": container})
 
     def run_cli(self, command: str) -> None:
         binary = launcher_binary()

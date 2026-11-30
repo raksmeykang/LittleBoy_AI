@@ -174,6 +174,25 @@ def scan_all(settings: Settings | None = None) -> dict[str, list[str]]:
     return {folder: scan_folder(settings, folder) for folder in FOLDERS}
 
 
+def library_files(settings: Settings | None = None) -> list[tuple[str, str, Path]]:
+    """Return (folder, relative name, absolute path) for scanned media models."""
+    dirs = folder_dirs(settings)
+    seen: set[str] = set()
+    result: list[tuple[str, str, Path]] = []
+    for folder in FOLDERS:
+        for alias in ALIASES.get(folder, [folder]):
+            root = dirs.get(alias)
+            if not root:
+                continue
+            for path in _relative_files(root):
+                key = str(path.resolve())
+                if key in seen:
+                    continue
+                seen.add(key)
+                result.append((folder, path.relative_to(root).as_posix(), path))
+    return sorted(result, key=lambda item: item[1])
+
+
 def folder_info(settings: Settings | None = None) -> list[dict[str, Any]]:
     """Shape used by ComfyUI's experimental /api/experiment/models route."""
     dirs = folder_dirs(settings)

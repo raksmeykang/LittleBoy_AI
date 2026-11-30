@@ -74,6 +74,42 @@ async function api(path, options = {}) {
   return response.json();
 }
 
+function nativeHost() {
+  return window.webkit?.messageHandlers?.littleboy || null;
+}
+
+function hostCall(action, payload = {}) {
+  const host = nativeHost();
+  if (!host) return Promise.reject(new Error("Native folder picker is unavailable"));
+  const token = `h${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
+  return new Promise((resolve, reject) => {
+    window[`littleboyResolve_${token}`] = (result = {}) => {
+      delete window[`littleboyResolve_${token}`];
+      if (result.error) reject(new Error(result.error));
+      else resolve(result);
+    };
+    host.postMessage({ action, token, ...payload });
+  });
+}
+
+async function chooseModelDirectory(kind) {
+  if (nativeHost()) {
+    const result = await hostCall("pickDirectory", { kind });
+    return result.path;
+  }
+  const hint = kind === "media" ? "/path/to/ComfyUI/models" : "/path/to/llm-models";
+  return prompt("Model directory path (must be visible to the backend container):", hint) || "";
+}
+
+async function applyModelDirectory(kind, path) {
+  if (!path) throw new Error("Choose a directory first");
+  if (nativeHost()) {
+    const result = await hostCall("mountDirectory", { kind, path });
+    return result.containerPath;
+  }
+  return path;
+}
+
 let toastTimer = null;
 function toast(message, kind = "") {
   const el = $("#toast");
@@ -133,6 +169,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindTraining();
   bindApi();
   bindComfy();
+  bindStorage();
   bindSettings();
   refreshAll();
   setInterval(poll, 1600);
@@ -194,6 +231,7 @@ async function refreshAll() {
     renderPresets();
     renderJobs();
     fillSettings();
+    renderStorage();
     renderNpuModels();
     renderAndroidHardware();
     renderStrataStatus();
@@ -860,6 +898,73 @@ function bindApi() {
   });
 }
 
+/* ------------------------------------------------------------------ storage */
+
+const STORAGE = {
+  llm: {
+    input: "#llm-dir", status: "#llm-dir-status", setting: "llm_models_dir",
+    patch: "/api/settings", scan: "/api/models/scan",
+    hostKey: "llm_models_host_dir", pathKey: "llm_models_dir",
+  },
+  media: {
+    input: "#media-dir", status: "#media-dir-status", setting: "comfyui_models_dir",
+    patch: "/api/comfyui/settings", scan: "/api/comfyui/scan",
+    hostKey: "comfyui_models_host_dir", pathKey: "comfyui_models_dir",
+  },
+};
+
+function renderStorage() {
+  const storage = state.health?.storage || {};
+  for (const [kind, config] of Object.entries(STORAGE)) {
+    const input = $(config.input);
+    const status = $(config.status);
+    if (!input || !status) continue;
+    const displayed = storage[config.hostKey] || storage[config.pathKey] || state.settings[config.setting] || "";
+    if (document.activeElement !== input) input.value = displayed;
+    const active = storage[config.pathKey] || "default library";
+    status.textContent = `${displayed ? `Host: ${displayed} · ` : ""}Backend: ${active}`;
+  }
+}
+
+async function applyStorage(kind, path) {
+  const config = STORAGE[kind];
+  const containerPath = await applyModelDirectory(kind, path.trim());
+  await api(config.patch, { method: "PATCH", body: { [config.setting]: containerPath } });
+  state.settings = await api("/api/settings");
+  return scanStorage(kind);
+}
+
+async function scanStorage(kind) {
+  const config = STORAGE[kind];
+  const result = await api(config.scan, { method: "POST", body: {} });
+  await refreshAll();
+  toast(`Library scanned · ${result.found} model(s) added`, "ok");
+}
+
+function bindStorage() {
+  for (const [kind, config] of Object.entries(STORAGE)) {
+    const choose = $(config.input.replace("-dir", "-choose-btn"));
+    const use = $(config.input.replace("-dir", "-use-btn"));
+    const scan = $(config.input.replace("-dir", "-scan-btn"));
+    if (choose) choose.addEventListener("click", async () => {
+      try {
+        const picked = await chooseModelDirectory(kind);
+        if (!picked) return;
+        $(config.input).value = picked;
+        await applyStorage(kind, picked);
+      } catch (err) { toast(err.message, "error"); }
+    });
+    if (use) use.addEventListener("click", async () => {
+      try { await applyStorage(kind, $(config.input).value); }
+      catch (err) { toast(err.message, "error"); }
+    });
+    if (scan) scan.addEventListener("click", async () => {
+      try { await scanStorage(kind); }
+      catch (err) { toast(err.message, "error"); }
+    });
+  }
+}
+
 /* ------------------------------------------------------------------ settings */
 
 function bindSettings() {
@@ -870,6 +975,7 @@ function bindSettings() {
       context_size: Number($("#set-context").value),
       gpu_layers: Number($("#set-gpu").value),
       littlebit_repo_dir: $("#set-repo").value.trim(),
+      llm_models_dir: $("#set-llm-models").value.trim(),
       host: $("#set-host").value.trim(),
       port: Number($("#set-port").value),
       theme: $("#set-theme").value,
@@ -927,6 +1033,7 @@ function fillSettings() {
   $("#set-context").value = s.context_size ?? 4096;
   $("#set-gpu").value = s.gpu_layers ?? -1;
   $("#set-repo").value = s.littlebit_repo_dir || "";
+  $("#set-llm-models").value = s.llm_models_dir || "";
   $("#set-host").value = s.host || "127.0.0.1";
   $("#set-port").value = s.port || 8765;
   $("#set-theme").value = s.theme || "dark";
@@ -1073,6 +1180,8 @@ function renderPaths() {
   const paths = {
     "Data home": state.health.data_home,
     "Models": state.health.models_dir,
+    "LLM library": state.health.storage?.llm_models_dir || "",
+    "ComfyUI models": state.health.storage?.comfyui_models_dir || "",
     "Training": state.health.training_dir,
     "Platform": `${state.health.platform} ${state.health.machine} · Python ${state.health.python}`,
   };

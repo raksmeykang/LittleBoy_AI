@@ -96,6 +96,17 @@ Open <http://127.0.0.1:8765/> (or the URL printed in the terminal). API docs liv
 
 If no engine is installed, the backend still starts and the "setup helper" explains what to install — nothing silently pretends to run a model.
 
+## Custom model directories
+
+**LLM Models → LLM model library** and **Media Models → Media model library** let you
+choose a manual directory, mount it into the backend container and scan it for
+existing model files. In the native app, **Choose folder** opens a real folder
+picker and applies the selection; **Use folder** applies a typed path.
+**Scan library** registers model files found in that directory (and its
+subfolders) without copying them. Downloads then go to the same directory.
+Outside the native app, type a path that is already visible to the backend
+container (for example under `/data`).
+
 ## Engines
 
 | Engine | Models | Install | Notes |

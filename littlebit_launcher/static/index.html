@@ -97,6 +97,18 @@
 
       <!-- ----------------------------------------------------------- MODELS -->
       <section id="page-models" class="page">
+        <div class="card">
+          <div class="card-head"><h2>LLM model library</h2><span class="muted small">Manual directory · downloads + scan</span></div>
+          <p class="muted small">Choose where GGUF/Strata/MLX downloads are stored. Scanning adds existing model files from this directory and its subfolders to the library.</p>
+          <div class="form-row wrap">
+            <input id="llm-dir" class="input grow" placeholder="/path/to/llm-models" />
+            <button id="llm-choose-btn" class="btn ghost">Choose folder</button>
+            <button id="llm-use-btn" class="btn ghost">Use folder</button>
+            <button id="llm-scan-btn" class="btn primary">Scan library</button>
+          </div>
+          <p id="llm-dir-status" class="muted small">Default: ~/.littlebit-launcher/models</p>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-head"><h2>Installed models</h2><span id="installed-count" class="badge">0</span></div>
@@ -178,6 +190,17 @@
       <section id="page-comfyui" class="page">
         <div class="notice">
           <strong>ComfyUI bridge:</strong> model files are managed here; workflows run in your ComfyUI server. The launcher exposes a ComfyUI-compatible API at <code>/comfy/api/…</code> and a small frontend at <a href="/comfy/" target="_blank" rel="noreferrer">/comfy/</a>.
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Media model library</h2><span class="muted small">ComfyUI · manual directory · scan</span></div>
+          <p class="muted small">Choose where ComfyUI checkpoints, LoRAs, VAEs and other media models are stored. Scanning adds existing files from the ComfyUI folder tree to the library.</p>
+          <div class="form-row wrap">
+            <input id="media-dir" class="input grow" placeholder="/path/to/ComfyUI/models" />
+            <button id="media-choose-btn" class="btn ghost">Choose folder</button>
+            <button id="media-use-btn" class="btn ghost">Use folder</button>
+            <button id="media-scan-btn" class="btn primary">Scan library</button>
+          </div>
+          <p id="media-dir-status" class="muted small">Default: ~/.littlebit-launcher/comfyui/models</p>
         </div>
         <div class="grid-2">
           <div class="card">
@@ -289,6 +312,8 @@
             <input id="set-context" class="input" type="number" min="512" max="131072" step="512" />
             <label class="field-label" for="set-gpu">GPU layers (-1 = all)</label>
             <input id="set-gpu" class="input" type="number" min="-1" max="999" />
+            <label class="field-label" for="set-llm-models">LLM models directory</label>
+            <input id="set-llm-models" class="input" placeholder="/path/to/llm-models (container path)" />
             <label class="field-label" for="set-repo">Training repo directory</label>
             <input id="set-repo" class="input" placeholder="Leave empty for ~/.littlebit-launcher/training/LittleBit" />
           </div>

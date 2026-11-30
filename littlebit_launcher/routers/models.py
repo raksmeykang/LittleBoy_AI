@@ -6,8 +6,11 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+import os
+from pathlib import Path
+
 from ..catalog import CATALOG, hf_files, hf_search
-from ..config import save_settings
+from ..config import models_dir, save_settings
 
 router = APIRouter(prefix="/api", tags=["models"])
 
@@ -84,6 +87,29 @@ def cancel_download(job_id: str, request: Request) -> dict[str, Any]:
     if not request.app.state.models.cancel_download(job_id):
         raise HTTPException(404, "Download job not found or already finished")
     return {"ok": True}
+
+
+@router.get("/models/storage")
+def model_storage(request: Request) -> dict[str, Any]:
+    settings = request.app.state.settings
+    root = models_dir(settings)
+    return {
+        "path": str(root),
+        "configured": str(settings.llm_models_dir or ""),
+        "host_path": os.environ.get("LITTLEBIT_LLM_MODELS_HOST_DIR", ""),
+        "exists": root.is_dir(),
+        "model_count": len(request.app.state.models.list()),
+    }
+
+
+@router.post("/models/scan")
+def scan_models(request: Request, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    raw = str(payload.get("path") or "").strip()
+    try:
+        return request.app.state.models.scan_library(raw, request.app.state.settings)
+    except (FileNotFoundError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.delete("/models/{model_id}")

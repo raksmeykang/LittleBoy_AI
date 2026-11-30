@@ -11,10 +11,16 @@ services:
       - "${LITTLEBIT_BIND:-127.0.0.1}:8765:8765"
     volumes:
       - littlebit-data:/data
+      - "${LITTLEBIT_LLM_MODELS_HOST_DIR:-/tmp}:/host/llm-models"
+      - "${LITTLEBIT_COMFY_MODELS_HOST_DIR:-/tmp}:/host/comfy-models"
     environment:
       LITTLEBIT_HOST: 0.0.0.0
       LITTLEBIT_PORT: 8765
       LITTLEBIT_ENGINE: ${LITTLEBIT_ENGINE:-auto}
+      LITTLEBIT_LLM_MODELS_DIR: ${LITTLEBIT_LLM_MODELS_DIR:-}
+      LITTLEBIT_COMFYUI_MODELS_DIR: ${LITTLEBIT_COMFYUI_MODELS_DIR:-}
+      LITTLEBIT_LLM_MODELS_HOST_DIR: ${LITTLEBIT_LLM_MODELS_HOST_DIR:-}
+      LITTLEBIT_COMFY_MODELS_HOST_DIR: ${LITTLEBIT_COMFY_MODELS_HOST_DIR:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=2)"]
       interval: 5s

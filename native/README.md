@@ -68,6 +68,15 @@ The window starts the container via the CLI (hiding the terminal work), waits
 for `/api/health`, then loads the UI inside the WebKit view. The header bar has
 **Start**, **Stop**, **Reload**, **Browser** and **Check for update** buttons.
 
+The **LLM model library** and **Media model library** cards use a native folder
+picker. The chosen host directory is saved in `model-dirs.txt` under the launcher
+data directory, bind-mounted into the container and scanned from the web UI.
+The CLI equivalent is:
+
+```bash
+littleboy-ai mount-dirs --llm-dir ~/models --media-dir ~/ComfyUI/models --no-open
+```
+
 **Check for update** queries
 `https://api.github.com/repos/raksmeykang/LittleBoy_AI/commits/main` and compares
 that commit SHA with the local checkout (or the SHA recorded when a bundle was

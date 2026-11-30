@@ -22,8 +22,11 @@ def data_home() -> Path:
     return root
 
 
-def models_dir() -> Path:
-    path = data_home() / "models"
+def models_dir(settings: Settings | None = None) -> Path:
+    """Return the LLM model library root, honouring a manual directory."""
+    settings = settings or load_settings()
+    raw = str(getattr(settings, "llm_models_dir", "") or "").strip()
+    path = Path(raw).expanduser().resolve() if raw else (data_home() / "models").resolve()
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -67,6 +70,7 @@ class Settings:
     allow_lan: bool = False
     theme: str = "dark"
     littlebit_repo_dir: str = ""
+    llm_models_dir: str = ""  # manual host/container directory for downloaded LLM models
     android_runtime: str = "auto"  # auto | llama_vulkan | qnn | neuron | litert | executorch
     android_sidecar_url: str = "http://127.0.0.1:8080/v1"
     android_sidecar_enabled: bool = True
@@ -106,6 +110,7 @@ def load_settings() -> Settings:
     port = os.environ.get("LITTLEBIT_PORT")
     if port and port.isdigit():
         settings.port = int(port)
+    settings.llm_models_dir = os.environ.get("LITTLEBIT_LLM_MODELS_DIR", settings.llm_models_dir)
     settings.android_sidecar_url = os.environ.get(
         "LITTLEBIT_ANDROID_SIDECAR_URL", settings.android_sidecar_url
     )
@@ -151,5 +156,6 @@ def system_info() -> dict[str, Any]:
         "python": platform.python_version(),
         "data_home": str(data_home()),
         "models_dir": str(models_dir()),
+        "llm_models_dir": str(models_dir()),
         "training_dir": str(training_dir()),
     }

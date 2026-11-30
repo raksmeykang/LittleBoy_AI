@@ -21,6 +21,10 @@ from .config import models_dir, registry_file
 
 CHUNK_SIZE = 1024 * 1024
 HF_HOST = "https://huggingface.co"
+SCAN_EXTENSIONS = {
+    ".gguf", ".ggml", ".safetensors", ".bin", ".pt", ".pth", ".sft", ".strata",
+    ".onnx", ".mlx", ".ckpt",
+}
 
 
 def _now() -> str:
@@ -173,6 +177,41 @@ class ModelManager:
                 (m for m in self._models.values() if m.repo_id == repo_id and m.filename == filename),
                 None,
             )
+
+    def find_path(self, path: Path | str) -> InstalledModel | None:
+        wanted = str(Path(path).resolve())
+        with self._lock:
+            return next((m for m in self._models.values() if m.path == wanted), None)
+
+    def scan_library(self, path: str = "", settings: Any | None = None) -> dict[str, Any]:
+        """Recursively register model files found in a manual library directory."""
+        root = Path(path).expanduser().resolve() if path.strip() else models_dir(settings)
+        if not root.is_dir():
+            raise FileNotFoundError(f"Model directory not found: {root}")
+        added: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for candidate in sorted(root.rglob("*")):
+            if not candidate.is_file() or candidate.suffix.lower() not in SCAN_EXTENSIONS:
+                continue
+            if candidate.name.endswith(".part") or candidate.name.startswith("."):
+                continue
+            if self.find_path(candidate):
+                continue
+            fmt = _guess_format(candidate.name)
+            key = str(candidate.resolve())
+            if key in seen:
+                continue
+            seen.add(key)
+            model = self.register(
+                candidate,
+                name=candidate.stem,
+                fmt=fmt,
+                engine=_guess_engine(fmt),
+                source="scanned",
+                notes=f"Scanned from {root}",
+            )
+            added.append(model.to_dict())
+        return {"root": str(root), "found": len(added), "models": added}
 
     def register(
         self,

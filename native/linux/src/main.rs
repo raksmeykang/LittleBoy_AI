@@ -81,6 +81,20 @@ impl Engine {
             .arg("littleboy-ai")
             .arg("--file")
             .arg(root.join("docker-compose.yml"));
+
+        // Manual model directories live on the host. Mount them into the
+        // container and point the backend at their container paths.
+        let (llm, media) = read_host_dirs();
+        if let Some(path) = llm {
+            command
+                .env("LITTLEBIT_LLM_MODELS_HOST_DIR", path)
+                .env("LITTLEBIT_LLM_MODELS_DIR", "/host/llm-models");
+        }
+        if let Some(path) = media {
+            command
+                .env("LITTLEBIT_COMFY_MODELS_HOST_DIR", path)
+                .env("LITTLEBIT_COMFYUI_MODELS_DIR", "/host/comfy-models");
+        }
         command
     }
 
@@ -320,6 +334,46 @@ fn launcher_data_dir() -> PathBuf {
     base.join("littleboy-ai")
 }
 
+fn host_dirs_file() -> PathBuf {
+    launcher_data_dir().join("model-dirs.txt")
+}
+
+fn read_host_dirs() -> (Option<String>, Option<String>) {
+    let mut llm = None;
+    let mut media = None;
+    if let Ok(text) = fs::read_to_string(host_dirs_file()) {
+        for line in text.lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                let value = value.trim().to_string();
+                if value.is_empty() {
+                    continue;
+                }
+                match key.trim() {
+                    "llm" => llm = Some(value),
+                    "media" => media = Some(value),
+                    _ => {}
+                }
+            }
+        }
+    }
+    (llm, media)
+}
+
+fn save_host_dirs(llm: Option<String>, media: Option<String>) -> std::io::Result<()> {
+    let path = host_dirs_file();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut text = String::new();
+    if let Some(value) = llm {
+        text.push_str(&format!("llm={value}\n"));
+    }
+    if let Some(value) = media {
+        text.push_str(&format!("media={value}\n"));
+    }
+    fs::write(path, text)
+}
+
 fn firefox_profile() -> PathBuf {
     let profile = launcher_data_dir().join("firefox-profile");
     if let Err(error) = fs::create_dir_all(&profile) {
@@ -395,6 +449,8 @@ struct Options {
     no_build: bool,
     browser: Option<String>,
     url: Option<String>,
+    llm_dir: Option<String>,
+    media_dir: Option<String>,
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -414,6 +470,12 @@ fn parse_args() -> Result<Options, String> {
             }
             "--url" => {
                 options.url = Some(args.next().ok_or("--url needs a value")?);
+            }
+            "--llm-dir" => {
+                options.llm_dir = Some(args.next().ok_or("--llm-dir needs a value")?);
+            }
+            "--media-dir" => {
+                options.media_dir = Some(args.next().ok_or("--media-dir needs a value")?);
             }
             value if value.starts_with('-') => return Err(format!("unknown option: {value}")),
             value => options.command = value.to_string(),
@@ -439,12 +501,15 @@ Commands:
   update      Fetch latest sources from GitHub, rebuild and restart
   logs        Follow backend logs
   doctor      Check Kiri/Docker, browser and project prerequisites
+  mount-dirs  Set host model directories and restart the backend
 
 Options:
   --no-open       Do not open a browser window after starting
   --no-build      Skip the image build even when the image is missing
   --browser NAME  Use NAME instead of auto-detected browser
   --url URL       Backend URL (default: {DEFAULT_URL})
+  --llm-dir DIR   Host directory for downloaded/scanned LLM models
+  --media-dir DIR Host directory for ComfyUI media models
   -h, --help      Show this help
   -V, --version   Show version
 
@@ -770,6 +835,38 @@ fn update(root: &Path, engine: &Engine, options: &Options, url: &str) -> i32 {
     0
 }
 
+fn mount_dirs(options: &Options) -> i32 {
+    let (mut llm, mut media) = read_host_dirs();
+    if let Some(raw) = &options.llm_dir {
+        let path = PathBuf::from(raw);
+        if raw.trim().is_empty() {
+            llm = None;
+        } else if !path.is_dir() {
+            fail(&format!("LLM model directory does not exist: {}", path.display()));
+            return 1;
+        } else {
+            llm = Some(path.to_string_lossy().into_owned());
+        }
+    }
+    if let Some(raw) = &options.media_dir {
+        let path = PathBuf::from(raw);
+        if raw.trim().is_empty() {
+            media = None;
+        } else if !path.is_dir() {
+            fail(&format!("ComfyUI model directory does not exist: {}", path.display()));
+            return 1;
+        } else {
+            media = Some(path.to_string_lossy().into_owned());
+        }
+    }
+    if let Err(error) = save_host_dirs(llm, media) {
+        fail(&format!("could not save model directories: {error}"));
+        return 1;
+    }
+    note("model directories saved; restarting backend with new mounts");
+    0
+}
+
 fn doctor(root: &Path, engine: &Engine, url: &str) -> i32 {
     println!("{APP} doctor");
     println!("  project:  {}", root.display());
@@ -869,6 +966,10 @@ fn main() {
         }
         "check-update" => check_update(&root, &engine),
         "update" => update(&root, &engine, &options, &url),
+        "mount-dirs" => {
+            let mounted = mount_dirs(&options);
+            if mounted == 0 { start(&root, &engine, &options, &url) } else { mounted }
+        }
         "doctor" => doctor(&root, &engine, &url),
         other => {
             fail(&format!("unknown command: {other}; see --help"));
