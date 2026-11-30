@@ -5,10 +5,10 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const PAGE_META = {
   chat: ["Chat", "Talk to a locally running model."],
-  models: ["Models", "Fetch, manage and select models from any Hugging Face repository."],
-  comfyui: ["ComfyUI", "Manage ComfyUI models and expose a ComfyUI-compatible API."],
-  train: ["Training", "Run distillation recipes and custom jobs."],
-  api: ["API", "Expose the same backend to clients on your network."],
+  models: ["LLM Models (LittleBit, Strata, MLX)", "Fetch, manage and select LittleBit, Strata and MLX models."],
+  comfyui: ["Media Models (ComfyUI, NPU)", "Manage ComfyUI models and NPU sidecar models."],
+  train: ["Training (LittleBit, LoRA train [using AI-Toolkit])", "Run LittleBit distillation and AI-Toolkit LoRA jobs."],
+  api: ["API (LLM, Media)", "Expose the same LLM and media APIs to clients on your network."],
   settings: ["Settings", "Engines, server options and storage paths."],
 };
 
@@ -194,6 +194,7 @@ async function refreshAll() {
     renderPresets();
     renderJobs();
     fillSettings();
+    renderNpuModels();
     renderAndroidHardware();
     renderStrataStatus();
     renderComfy();
@@ -1003,6 +1004,14 @@ async function refreshComfy() {
     state.comfyOutputs = outputs.images || [];
     renderComfy();
   } catch (err) { toast(`ComfyUI bridge unreachable: ${err.message}`, "error"); }
+}
+
+function renderNpuModels() {
+  const models = state.hardware?.sidecar?.models || [];
+  $("#npu-model-count").textContent = models.length;
+  $("#npu-models").innerHTML = models.length
+    ? models.map((name) => `<div class="row"><div class="row-main"><div class="row-title">${escapeHtml(name)}</div></div></div>`).join("")
+    : `<p class="muted small">No native sidecar models detected on this device.</p>`;
 }
 
 function renderComfy() {

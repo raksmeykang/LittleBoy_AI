@@ -19,10 +19,10 @@
 
       <nav class="nav" aria-label="Main navigation">
         <button class="nav-item active" data-page="chat"><span class="nav-icon">💬</span><span>Chat</span></button>
-        <button class="nav-item" data-page="models"><span class="nav-icon">📦</span><span>Models</span></button>
-        <button class="nav-item" data-page="comfyui"><span class="nav-icon">🖼️</span><span>ComfyUI</span></button>
-        <button class="nav-item" data-page="train"><span class="nav-icon">🧪</span><span>Training</span></button>
-        <button class="nav-item" data-page="api"><span class="nav-icon">🔌</span><span>API</span></button>
+        <button class="nav-item" data-page="models"><span class="nav-icon">📦</span><span>LLM Models <span class="nav-sub">(LittleBit, Strata, MLX)</span></span></button>
+        <button class="nav-item" data-page="comfyui"><span class="nav-icon">🖼️</span><span>Media Models <span class="nav-sub">(ComfyUI, NPU)</span></span></button>
+        <button class="nav-item" data-page="train"><span class="nav-icon">🧪</span><span>Training <span class="nav-sub">(LittleBit, LoRA · AI-Toolkit)</span></span></button>
+        <button class="nav-item" data-page="api"><span class="nav-icon">🔌</span><span>API <span class="nav-sub">(LLM, Media)</span></span></button>
         <button class="nav-item" data-page="settings"><span class="nav-icon">⚙️</span><span>Settings</span></button>
       </nav>
 
@@ -52,7 +52,7 @@
               <div class="empty-state">
                 <div class="empty-icon">🐳</div>
                 <h3>Ready when you are</h3>
-                <p>Download a LittleBit GGUF model from the <strong>Models</strong> tab, select it here, and start chatting.</p>
+                <p>Download a LittleBit GGUF model from <strong>LLM Models</strong>, select it here, and start chatting.</p>
               </div>
             </div>
             <form id="chat-form" class="composer">
@@ -193,6 +193,11 @@
             <div class="card-head"><h2>Model folders</h2><span id="comfy-model-count" class="badge">0</span></div>
             <div id="comfy-folders" class="list"></div>
           </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>NPU / native sidecar models</h2><span id="npu-model-count" class="badge">0</span></div>
+          <p class="muted small">Discovered from the native GPU/NPU sidecar; available in Chat as <code>android:&lt;name&gt;</code>.</p>
+          <div id="npu-models" class="list"></div>
         </div>
         <div class="card">
           <div class="card-head"><h2>Output images</h2><span id="comfy-output-count" class="badge">0</span></div>
