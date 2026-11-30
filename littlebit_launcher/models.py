@@ -120,6 +120,7 @@ class InstalledModel:
     tags: list[str] = field(default_factory=list)
     ollama_name: str = ""
     comfy_folder: str = ""
+    files: list[str] = field(default_factory=list)  # companion files for repo downloads
     added_at: str = field(default_factory=_now)
 
     def to_dict(self) -> dict[str, Any]:
@@ -259,6 +260,7 @@ class ModelManager:
         tags: list[str] | None = None,
         ollama_name: str = "",
         comfy_folder: str = "",
+        files: list[str] | None = None,
     ) -> InstalledModel:
         resolved = path.resolve()
         if not resolved.is_file():
@@ -281,6 +283,7 @@ class ModelManager:
             tags=tags or [],
             ollama_name=ollama_name or resolved.stem,
             comfy_folder=comfy_folder,
+            files=files or [],
         )
         with self._lock:
             self._models[model.id] = model
@@ -340,13 +343,18 @@ class ModelManager:
             if not model:
                 return False
             path = Path(model.path)
+            companions = [Path(item) for item in model.files]
             should_remove = model.source == "downloaded" if remove_file is None else remove_file
             del self._models[model_id]
             self._save()
-        if should_remove and path.is_file():
-            path.unlink(missing_ok=True)
-            part = path.with_suffix(path.suffix + ".part")
-            part.unlink(missing_ok=True)
+        if should_remove:
+            for target in [path, *companions]:
+                if target.is_file():
+                    target.unlink(missing_ok=True)
+                target.with_suffix(target.suffix + ".part").unlink(missing_ok=True)
+            parent = path.parent
+            if parent.parent.resolve() == models_dir().resolve() and parent.is_dir() and not any(parent.iterdir()):
+                parent.rmdir()
         return True
 
     # ---------------------------------------------------------------- downloads
@@ -557,6 +565,7 @@ class ModelManager:
                 tags=catalog_match.tags if catalog_match else [],
                 ollama_name=ollama_name or Path(filename).stem,
                 comfy_folder=comfy_folder,
+                files=[str(path) for path in destinations] if multi else [],
                 notes=f"Downloaded {len(files)} files from {repo_id}" if multi else "",
             )
             patch(
