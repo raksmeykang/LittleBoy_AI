@@ -58,11 +58,10 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 }
 .brand { display: flex; align-items: center; gap: 11px; padding: 4px 8px 22px; }
 .brand-mark {
-  display: grid; place-items: center;
+  display: block;
   width: 38px; height: 38px; border-radius: 11px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #fff; font-weight: 800; font-size: 13px; letter-spacing: .5px;
-  box-shadow: 0 6px 18px rgba(124,140,255,.35);
+  object-fit: contain;
+  box-shadow: 0 6px 18px rgba(220,38,38,.35);
 }
 .brand-text { display: flex; flex-direction: column; line-height: 1.15; }
 .brand-text strong { font-size: 15px; }
