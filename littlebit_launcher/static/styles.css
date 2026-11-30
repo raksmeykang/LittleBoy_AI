@@ -85,6 +85,14 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .dot.online { background: var(--accent-2); box-shadow: 0 0 0 4px rgba(70,214,176,.12); }
 .dot.offline { background: var(--danger); box-shadow: 0 0 0 4px rgba(255,122,138,.12); }
 .sidebar-footer small { display: block; margin-top: 8px; color: var(--muted); font-size: 10px; }
+.credit-line {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line);
+  color: var(--muted); font-size: 10px;
+}
+.credit-line a { color: var(--text); text-decoration: none; }
+.credit-line a:hover { color: var(--accent-2); text-decoration: underline; }
+.credit-line .github-link { white-space: nowrap; }
 
 .main { flex: 1; min-width: 0; padding: 22px 28px 48px; max-width: 1600px; margin: 0 auto; width: 100%; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
