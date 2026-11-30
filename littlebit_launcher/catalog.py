@@ -100,6 +100,44 @@ CATALOG: list[CatalogItem] = [
         license="cc-by-nc-4.0",
     ),
     CatalogItem(
+        id="haverbex-qwen38-27b-01bpw",
+        name="Qwen3.8-27B LittleBit · 0.1 bpw (Haverbex)",
+        repo_id="Haverbex/Qwen3.8-27B-LittleBit-0.1bit",
+        filename="",  # multi-shard safetensors repository, needs the repo's custom loader
+        fmt="safetensors",
+        engine="demo",
+        bits="0.1",
+        size_gb=21.6,
+        description=(
+            "Experimental Haverbex conversion: 0.1 target bits for the 192 decoder MLP "
+            "projections, other weights BF16; stored weights ~21.6 GB. No QAT or recovery "
+            "training and the published benchmarks do not preserve the original task "
+            "performance. Needs the repository's bundled custom loader; the catalog "
+            "Download button only fetches its README placeholder."
+        ),
+        tags=["littlebit", "haverbex", "qwen3.8", "27b", "sub-1-bit", "custom-loader", "experimental"],
+        license="source-apache-2-0 + littlebit-cc-by-nc-4-0",
+    ),
+    CatalogItem(
+        id="haverbex-qwen38-27b-055bpw",
+        name="Qwen3.8-27B LittleBit · 0.55 bpw (Haverbex)",
+        repo_id="Haverbex/Qwen3.8-27B-LittleBit-0.55bit",
+        filename="",  # multi-shard safetensors repository, needs the repo's custom loader
+        fmt="safetensors",
+        engine="demo",
+        bits="0.55",
+        size_gb=22.5,
+        description=(
+            "Experimental Haverbex conversion: 0.55 target bits for the 192 decoder MLP "
+            "projections, other weights BF16; stored weights ~22.5 GB. No QAT or recovery "
+            "training and the published benchmarks do not preserve the original task "
+            "performance. Needs the repository's bundled custom loader; the catalog "
+            "Download button only fetches its README placeholder."
+        ),
+        tags=["littlebit", "haverbex", "qwen3.8", "27b", "sub-1-bit", "custom-loader", "experimental"],
+        license="source-apache-2-0 + littlebit-cc-by-nc-4-0",
+    ),
+    CatalogItem(
         id="strata-inkling-2-mini-sq10",
         name="Inkling 2 Mini · SQ-10 (.strata)",
         repo_id="strata-engine/Inkling-2-Mini-Strata",

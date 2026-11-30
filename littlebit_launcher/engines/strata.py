@@ -12,6 +12,8 @@ server using its configured API model name.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from typing import Iterator
 
 import httpx
@@ -71,16 +73,24 @@ class StrataEngine(Engine):
     def is_available(self, settings: Settings) -> tuple[bool, str]:
         if not settings.strata_enabled:
             return False, "Strata bridge disabled in settings"
+        server_detail = ""
         try:
             response = httpx.get(_models_url(settings), headers=_headers(settings), timeout=1.5)
             if response.status_code in {401, 403}:
                 return False, "Strata requires an API key (set strata_api_key)"
             response.raise_for_status()
             count = len(response.json().get("data") or [])
+            key = "with API key" if settings.strata_api_key.strip() else "local access"
+            return True, f"Reachable · {count} model(s) · {key} · {settings.strata_cli}"
         except Exception as exc:  # noqa: BLE001
-            return False, f"Strata server not reachable ({_base(settings)}): {type(exc).__name__}"
-        key = "with API key" if settings.strata_api_key.strip() else "local access"
-        return True, f"Reachable · {count} model(s) · {key} · {settings.strata_cli}"
+            server_detail = f"Server not reachable ({_base(settings)}): {type(exc).__name__}"
+
+        cli = shutil.which(settings.strata_cli)
+        if not cli and os.path.isfile(settings.strata_cli) and os.access(settings.strata_cli, os.X_OK):
+            cli = settings.strata_cli
+        if cli:
+            return True, f"CLI ready at {cli}; launch a pack to start the server"
+        return False, f"{server_detail}; CLI '{settings.strata_cli}' not installed"
 
     def stream(self, ctx: EngineContext, messages: list[ChatMessage], params: GenerationParams) -> Iterator[str]:
         if not ctx.settings.strata_enabled:

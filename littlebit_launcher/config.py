@@ -95,42 +95,54 @@ _VALID_ANDROID_RUNTIMES = {"auto", "llama_vulkan", "qnn", "neuron", "litert", "e
 
 def load_settings() -> Settings:
     settings = Settings()
+    saved: dict[str, Any] = {}
     path = settings_file()
     if path.exists():
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-            for key, value in payload.items():
-                if hasattr(settings, key):
-                    setattr(settings, key, value)
+            if isinstance(payload, dict):
+                saved = payload
+                for key, value in payload.items():
+                    if hasattr(settings, key):
+                        setattr(settings, key, value)
         except (OSError, ValueError, TypeError):
             pass
 
-    # Environment overrides are handy for containers and launcher scripts.
-    settings.host = os.environ.get("LITTLEBIT_HOST", settings.host)
-    port = os.environ.get("LITTLEBIT_PORT")
-    if port and port.isdigit():
-        settings.port = int(port)
-    settings.llm_models_dir = os.environ.get("LITTLEBIT_LLM_MODELS_DIR", settings.llm_models_dir)
-    settings.android_sidecar_url = os.environ.get(
-        "LITTLEBIT_ANDROID_SIDECAR_URL", settings.android_sidecar_url
-    )
-    settings.android_runtime = os.environ.get("LITTLEBIT_ANDROID_RUNTIME", settings.android_runtime)
-    sidecar_enabled = os.environ.get("LITTLEBIT_ANDROID_SIDECAR_ENABLED")
-    if sidecar_enabled is not None:
-        settings.android_sidecar_enabled = sidecar_enabled.strip().lower() in {"1", "true", "yes", "on"}
-    settings.strata_url = os.environ.get("LITTLEBIT_STRATA_URL", settings.strata_url)
-    settings.strata_api_key = os.environ.get("LITTLEBIT_STRATA_API_KEY", settings.strata_api_key)
-    settings.strata_cli = os.environ.get("LITTLEBIT_STRATA_CLI", settings.strata_cli)
-    strata_enabled = os.environ.get("LITTLEBIT_STRATA_ENABLED")
-    if strata_enabled is not None:
-        settings.strata_enabled = strata_enabled.strip().lower() in {"1", "true", "yes", "on"}
-    settings.comfyui_url = os.environ.get("LITTLEBIT_COMFYUI_URL", settings.comfyui_url)
-    settings.comfyui_home = os.environ.get("LITTLEBIT_COMFYUI_HOME", settings.comfyui_home)
-    settings.comfyui_models_dir = os.environ.get("LITTLEBIT_COMFYUI_MODELS_DIR", settings.comfyui_models_dir)
-    settings.comfyui_api_key = os.environ.get("LITTLEBIT_COMFYUI_API_KEY", settings.comfyui_api_key)
-    comfyui_enabled = os.environ.get("LITTLEBIT_COMFYUI_ENABLED")
-    if comfyui_enabled is not None:
-        settings.comfyui_enabled = comfyui_enabled.strip().lower() in {"1", "true", "yes", "on"}
+    # Environment variables seed a fresh install; settings.json remains the
+    # source of truth once a value has been saved by the UI or CLI.
+    def default_env(key: str, name: str, cast: Any = str) -> None:
+        if key in saved:
+            return
+        raw = os.environ.get(name)
+        if raw is None:
+            return
+        if cast is bool:
+            value: Any = raw.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            try:
+                value = cast(raw)
+            except (TypeError, ValueError):
+                return
+        setattr(settings, key, value)
+
+    default_env("engine", "LITTLEBIT_ENGINE")
+    default_env("host", "LITTLEBIT_HOST")
+    default_env("port", "LITTLEBIT_PORT", int)
+    default_env("llm_models_dir", "LITTLEBIT_LLM_MODELS_DIR")
+    default_env("ollama_host", "LITTLEBIT_OLLAMA_HOST")
+    default_env("android_sidecar_url", "LITTLEBIT_ANDROID_SIDECAR_URL")
+    default_env("android_runtime", "LITTLEBIT_ANDROID_RUNTIME")
+    default_env("android_sidecar_enabled", "LITTLEBIT_ANDROID_SIDECAR_ENABLED", bool)
+    default_env("strata_url", "LITTLEBIT_STRATA_URL")
+    default_env("strata_api_key", "LITTLEBIT_STRATA_API_KEY")
+    default_env("strata_cli", "LITTLEBIT_STRATA_CLI")
+    default_env("strata_enabled", "LITTLEBIT_STRATA_ENABLED", bool)
+    default_env("comfyui_url", "LITTLEBIT_COMFYUI_URL")
+    default_env("comfyui_home", "LITTLEBIT_COMFYUI_HOME")
+    default_env("comfyui_models_dir", "LITTLEBIT_COMFYUI_MODELS_DIR")
+    default_env("comfyui_api_key", "LITTLEBIT_COMFYUI_API_KEY")
+    default_env("comfyui_enabled", "LITTLEBIT_COMFYUI_ENABLED", bool)
+
     if settings.engine not in _VALID_ENGINES:
         settings.engine = "auto"
     if settings.android_runtime not in _VALID_ANDROID_RUNTIMES:

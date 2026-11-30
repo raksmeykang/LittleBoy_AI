@@ -112,13 +112,33 @@ container (for example under `/data`).
 | Engine | Models | Install | Notes |
 | --- | --- | --- | --- |
 | `llama_cpp` | `.gguf` | `pip install -r requirements-llama.txt` (uses prebuilt CPU wheels) | Local CPU/GPU inference via llama-cpp-python. Best default for the 4B GGUF release. |
-| `ollama` | Ollama model names | Install Ollama, `ollama pull qwen3:4b` | Also works with any Ollama-compatible HTTP host. Set the host in Settings. |
+| `ollama` | Ollama model names | Bundled in the container; `ollama pull qwen3:4b` | Also works with any Ollama-compatible HTTP host. Set the host in Settings. |
 | `mlx` | MLX / Apple Silicon | `pip install -r requirements-mlx.txt` | macOS only; ~74 tok/s on M1 Max for the 4-bit LittleBit build. |
 | `android` | Native sidecar models | Build/run an Android sidecar (below) | Vulkan GPU, Hexagon QNN, NeuroPilot, LiteRT or ExecuTorch. Models appear as `android:<name>`. |
-| `strata` | Strata packs and supported GGUF | Install the Strata CLI, then `strata launch` (below) | CUDA/HIP/SYCL/Metal engine with an OpenAI-compatible server. Models appear as `strata:<name>`. |
-| `comfyui` | ComfyUI checkpoints/LoRA/VAE/… | Run a ComfyUI server (below) | Workflow-only bridge, **not a chat engine**. Selecting a ComfyUI model in Chat explains how to use `/comfy/api/prompt`. |
+| `strata` | Strata packs and supported GGUF | Strata CLI bundled in the container; `strata launch` | CUDA/HIP/SYCL/Metal engine with an OpenAI-compatible server. Models appear as `strata:<name>`. |
+| `comfyui` | ComfyUI checkpoints/LoRA/VAE/… | ComfyUI server bundled in the container | Workflow-only bridge, **not a chat engine**. Selecting a ComfyUI model in Chat explains how to use `/comfy/api/prompt`. |
 | `demo` | — | built in | Truthful setup instructions; no inference. |
 | `auto` | all of the above | — | On Android, prefers the reachable native sidecar. Otherwise honors the model's saved engine hint, then picks by format: `.strata` → Strata, GGUF → llama.cpp (else Ollama/Strata), MLX → mlx-lm. |
+
+The container starts a local Ollama server and a CPU-only ComfyUI server
+automatically, so Linux reports all four native engines as ready. Strata is
+reported ready when its bundled CLI is installed; download and launch a pack
+from **LLM Models → Strata** before sending chat requests through it.
+
+### Sub-1-bit LittleBit model list
+
+**LLM Models → LittleBit models → Curated catalog** includes these Haverbex
+experimental repository entries alongside the official LittleBit releases:
+
+- [Qwen3.8-27B-LittleBit-0.1bit](https://huggingface.co/Haverbex/Qwen3.8-27B-LittleBit-0.1bit)
+  — 0.1 target bpw for the MLP projections, ~21.6 GB stored weights.
+- [Qwen3.8-27B-LittleBit-0.55bit](https://huggingface.co/Haverbex/Qwen3.8-27B-LittleBit-0.55bit)
+  — 0.55 target bpw for the MLP projections, ~22.5 GB stored weights.
+
+They use the repository's bundled custom loader, not GGUF, and the published
+tests do not preserve the source model's task performance. The catalog
+**Download** button registers the repository and fetches its README placeholder;
+use the Hugging Face repository for the full multi-file checkpoint.
 
 Each native app sends its host OS with every request (`X-LittleBoy-OS`), so the
 **Engine status** card and engine selectors list only the engines for that OS:
@@ -273,7 +293,7 @@ Caveats: having a `.safetensors` file is not the same as having a working workfl
 - **ComfyUI** — server reachability, managed model folders, output images, link to the gateway page and to the proxied official frontend.
 - **Training** — LittleBit-2 recipes (8B/4B) or a custom shell command, editable env vars, job list, stop/delete, streaming logs.
 - **API** — base URL, endpoint table and ready-to-paste cURL/Python examples (including ComfyUI routes).
-- **Settings** — engine, Ollama host, context size, GPU layers, server host/port, theme, Android sidecar, Strata URL/API key/CLI, ComfyUI URL/home/models dir/API key and server status.
+- **Settings** — engine, Ollama host, context size, GPU layers, server host/port, theme, Android sidecar, Strata URL/API key/CLI, ComfyUI URL/home/models dir/API key and server status. Values are written to `settings.json` in `LITTLEBIT_HOME` (the container's persistent `/data` volume); environment variables only seed first-run defaults and do not overwrite saved values.
 
 ## Client API
 

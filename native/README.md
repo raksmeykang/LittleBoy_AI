@@ -103,6 +103,12 @@ Its `postinst` script **installs Kiri automatically when it is missing**, adds
 the installing user to the `kiri` group, and refreshes desktop/icon caches.
 Build the package on the target architecture (`amd64` or `arm64`).
 
+The backend image also bundles a local Ollama server, a CPU-only ComfyUI server
+and the Strata CLI. The entrypoint waits for the two servers before starting the
+backend, so the Linux **Engine status** card reports llama.cpp, Ollama, Strata,
+ComfyUI and the setup helper as ready on first load; a Strata model pack still
+has to be downloaded and launched before chat works.
+
 ### 3. Portable AppDir / AppImage
 
 ```bash
