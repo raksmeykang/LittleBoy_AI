@@ -37,8 +37,29 @@ const state = {
 
 /* ---------------------------------------------------------------- utilities */
 
+function hostOS() {
+  const params = new URLSearchParams(location.search);
+  const forced = params.get("os");
+  if (forced) return forced.toLowerCase();
+  const ua = navigator.userAgent || "";
+  const hint = (navigator.userAgentData?.platform || navigator.platform || "").toLowerCase();
+  if (/android/.test(ua) || /android/.test(hint)) return "android";
+  if (/iphone|ipad|ipod|ios/.test(ua) || /ios/.test(hint)) return "ios";
+  if (/mac|darwin/.test(hint) || /macintosh|mac os x/.test(ua)) return "macos";
+  if (/win/.test(hint) || /windows/.test(ua)) return "windows";
+  if (/linux/.test(hint) || /linux/.test(ua)) return "linux";
+  return "unknown";
+}
+
 async function api(path, options = {}) {
-  const init = { headers: { "Content-Type": "application/json" }, ...options };
+  const init = {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      "X-LittleBoy-OS": hostOS(),
+      ...(options.headers || {}),
+    },
+  };
   if (init.body && typeof init.body !== "string") init.body = JSON.stringify(init.body);
   const response = await fetch(path, init);
   if (!response.ok) {
@@ -251,15 +272,21 @@ function renderChatModelOptions() {
 
 function renderEngineStatus() {
   const engines = state.engines.engines || {};
-  $("#engine-select").innerHTML = "";
   const names = ["auto", ...Object.keys(engines)];
-  names.forEach((name) => {
-    const option = document.createElement("option");
-    option.value = name;
-    option.textContent = name === "auto" ? "Auto" : (engines[name]?.label || name);
-    $("#engine-select").appendChild(option);
-  });
-  $("#engine-select").value = state.settings.engine;
+  if (!names.includes(state.settings.engine)) state.settings.engine = "auto";
+
+  for (const id of ["#engine-select", "#set-engine"]) {
+    const select = $(id);
+    if (!select) continue;
+    select.innerHTML = "";
+    names.forEach((name) => {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name === "auto" ? "Auto (recommended)" : (engines[name]?.label || name);
+      select.appendChild(option);
+    });
+    select.value = state.settings.engine;
+  }
 
   $("#engine-status-card").innerHTML = `
     <h3>Engine status</h3>
@@ -383,7 +410,7 @@ async function sendChat() {
   try {
     const response = await fetch("/v1/chat/completions", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-LittleBoy-OS": hostOS() },
       signal: state.controller.signal,
       body: JSON.stringify({
         model: state.settings.default_model || undefined,
@@ -890,7 +917,11 @@ function bindSettings() {
 function fillSettings() {
   const s = state.settings;
   if (!s || !Object.keys(s).length) return;
-  $("#set-engine").value = s.engine || "auto";
+  const engineSelect = $("#set-engine");
+  if (engineSelect && !Array.from(engineSelect.options).some((o) => o.value === (s.engine || "auto"))) {
+    s.engine = "auto";
+  }
+  engineSelect.value = s.engine || "auto";
   $("#set-ollama").value = s.ollama_host || "";
   $("#set-context").value = s.context_size ?? 4096;
   $("#set-gpu").value = s.gpu_layers ?? -1;

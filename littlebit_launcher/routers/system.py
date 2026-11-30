@@ -12,6 +12,7 @@ from ..config import save_settings, system_info
 from ..engines import availability
 from ..engines.android import list_models as sidecar_models
 from ..hardware import detect as detect_hardware
+from ..platforms import label as platform_label, request_os
 
 router = APIRouter(tags=["system"])
 
@@ -71,10 +72,15 @@ def patch_settings(payload: dict[str, Any], request: Request) -> dict[str, Any]:
 @router.get("/api/engines")
 def engines(request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
+    host_os = request_os(request)
     return {
         "selected": settings.engine,
-        "engines": availability(settings),
-        "note": "Engine availability is checked live (Ollama is pinged over HTTP).",
+        "platform": host_os,
+        "engines": availability(settings, host_os),
+        "note": (
+            f"Engines for {platform_label(host_os)} only. "
+            "Availability is checked live (Ollama is pinged over HTTP)."
+        ),
     }
 
 

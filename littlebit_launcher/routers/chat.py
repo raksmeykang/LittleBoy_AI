@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..engines import Engine, EngineContext, GenerationParams, select_engine, to_chat_messages
+from ..platforms import request_os
 
 router = APIRouter(tags=["chat"])
 
@@ -59,7 +60,7 @@ def _resolve(request: Request, model_ref: str = "", engine_hint: str = "") -> tu
         ),
         engine=(model.engine if model else remote_engine),
     )
-    engine = select_engine(engine_hint, ctx, settings)
+    engine = select_engine(engine_hint, ctx, settings, request_os(request))
     if remote_name:
         display = f"{remote_engine.capitalize()} · {remote_name}"
     else:

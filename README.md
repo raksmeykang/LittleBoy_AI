@@ -109,6 +109,13 @@ If no engine is installed, the backend still starts and the "setup helper" expla
 | `demo` | — | built in | Truthful setup instructions; no inference. |
 | `auto` | all of the above | — | On Android, prefers the reachable native sidecar. Otherwise honors the model's saved engine hint, then picks by format: `.strata` → Strata, GGUF → llama.cpp (else Ollama/Strata), MLX → mlx-lm. |
 
+Each native app sends its host OS with every request (`X-LittleBoy-OS`), so the
+**Engine status** card and engine selectors list only the engines for that OS:
+Linux/Windows get llama.cpp, Ollama, Strata and ComfyUI; macOS also gets MLX;
+Android gets the native sidecar, llama.cpp and Ollama; iOS gets MLX and Ollama.
+The setup helper is always shown. Clients that do not report an OS keep the full
+list.
+
 Check what is available at any time:
 
 ```bash

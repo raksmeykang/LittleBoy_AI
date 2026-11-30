@@ -6,6 +6,7 @@ from typing import Any
 
 from ..config import Settings
 from ..hardware import detect
+from ..platforms import supported
 from .android import AndroidEngine
 from .base import ChatMessage, Engine, EngineContext, EngineUnavailable, GenerationParams, to_chat_messages
 from .comfyui import ComfyUIEngine
@@ -24,41 +25,51 @@ ENGINES: dict[str, Engine] = {
 }
 
 
-def availability(settings: Settings) -> dict[str, dict[str, Any]]:
+def availability(settings: Settings, host_os: str | None = None) -> dict[str, dict[str, Any]]:
+    """Report engines supported by the calling OS, with live availability."""
+    allowed = supported(host_os)
     return {
         name: {"name": name, "label": engine.label, "available": available, "detail": detail}
         for name, engine in ENGINES.items()
+        if allowed is None or name in allowed
         for available, detail in [engine.is_available(settings)]
     }
 
 
-def select_engine(requested: str, ctx: EngineContext, settings: Settings) -> Engine:
+def select_engine(
+    requested: str, ctx: EngineContext, settings: Settings, host_os: str | None = None
+) -> Engine:
     """Choose the engine, with a sensible 'auto' policy by model format."""
+    allowed = supported(host_os)
+
+    def usable(name: str) -> bool:
+        return (allowed is None or name in allowed) and ENGINES[name].is_available(settings)[0]
+
     name = requested or settings.engine or "auto"
-    if name in ENGINES and name != "auto":
+    if name in ENGINES and name != "auto" and (allowed is None or name in allowed):
         return ENGINES[name]
 
     # Image models must never fall through to a text engine.
-    if (ctx.fmt or "").lower() == "comfyui":
+    if (ctx.fmt or "").lower() == "comfyui" and (allowed is None or "comfyui" in allowed):
         return ENGINES["comfyui"]
 
     preferred = (ctx.engine or "").lower()
-    if preferred in ENGINES and preferred != "auto" and ENGINES[preferred].is_available(settings)[0]:
+    if preferred in ENGINES and preferred != "auto" and usable(preferred):
         return ENGINES[preferred]
 
     fmt = (ctx.fmt or "").lower()
-    llama_ok = ENGINES["llama_cpp"].is_available(settings)[0]
-    ollama_ok = ENGINES["ollama"].is_available(settings)[0]
-    mlx_ok = ENGINES["mlx"].is_available(settings)[0]
-    android_ok = ENGINES["android"].is_available(settings)[0]
-    strata_ok = ENGINES["strata"].is_available(settings)[0]
+    llama_ok = usable("llama_cpp")
+    ollama_ok = usable("ollama")
+    mlx_ok = usable("mlx")
+    android_ok = usable("android")
+    strata_ok = usable("strata")
 
     # Strata packs are only meaningful to a running Strata server.
     if fmt == "strata" and strata_ok:
         return ENGINES["strata"]
 
     # On Android, prefer the native GPU/NPU sidecar when it is reachable.
-    if detect()["is_android"] and android_ok:
+    if detect()["is_android"] and (allowed is None or "android" in allowed) and android_ok:
         return ENGINES["android"]
 
     if fmt == "gguf":
