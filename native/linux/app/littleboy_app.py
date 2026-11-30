@@ -48,9 +48,6 @@ class LittleBoyApp(Gtk.Application):
         self.url = url
         self.window: Gtk.ApplicationWindow | None = None
         self.webview: WebKit2.WebView | None = None
-        self.status: Gtk.Label | None = None
-        self.spinner: Gtk.Spinner | None = None
-        self.start_button: Gtk.Button | None = None
         self.update_button: Gtk.Button | None = None
         self.update_available = False
 
@@ -74,40 +71,13 @@ class LittleBoyApp(Gtk.Application):
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
         header.set_title(APP_NAME)
-        header.set_subtitle("Kiri container · embedded PWA")
-
-        start_button = Gtk.Button(label="Start")
-        start_button.set_tooltip_text("Build/start the container and load the app")
-        start_button.connect("clicked", self.on_start)
-        self.start_button = start_button
-
-        stop_button = Gtk.Button(label="Stop")
-        stop_button.set_tooltip_text("Stop the backend container")
-        stop_button.connect("clicked", self.on_stop)
-
-        reload_button = Gtk.Button(label="Reload")
-        reload_button.connect("clicked", self.on_reload)
-
-        browser_button = Gtk.Button(label="Browser")
-        browser_button.set_tooltip_text("Also open the UI in the default browser")
-        browser_button.connect("clicked", self.on_browser)
 
         update_button = Gtk.Button(label="Check for update")
         update_button.set_tooltip_text("Check whether the container image needs rebuilding")
         update_button.connect("clicked", self.on_update)
         self.update_button = update_button
-
-        header.pack_start(start_button)
-        header.pack_start(stop_button)
-        header.pack_start(reload_button)
-        header.pack_end(browser_button)
         header.pack_end(update_button)
 
-        self.status = Gtk.Label(label="Starting…")
-        self.status.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
-        self.spinner = Gtk.Spinner()
-        header.pack_end(self.spinner)
-        header.pack_end(self.status)
         window.set_titlebar(header)
 
         content = WebKit2.UserContentManager()
@@ -124,19 +94,9 @@ class LittleBoyApp(Gtk.Application):
         window.add(box)
         window.show_all()
 
-        self.spinner.start()
         threading.Thread(target=self.run_cli, args=("start",), daemon=True).start()
 
-    def set_status(self, text: str, busy: bool = False) -> None:
-        if self.status is not None:
-            self.status.set_label(text)
-        if self.spinner is not None:
-            if busy:
-                self.spinner.start()
-            else:
-                self.spinner.stop()
-        if self.start_button is not None:
-            self.start_button.set_sensitive(not busy)
+    def set_busy(self, busy: bool) -> None:
         if self.update_button is not None:
             self.update_button.set_sensitive(not busy)
 
@@ -260,28 +220,24 @@ class LittleBoyApp(Gtk.Application):
         GLib.idle_add(self.finish_cli, ok, message, command)
 
     def finish_cli(self, ok: bool, message: str, command: str) -> bool:
+        self.set_busy(False)
         if command == "check-update":
             if ok and message == "update available":
                 self.update_available = True
                 if self.update_button is not None:
                     self.update_button.set_label("Update")
-                self.set_status("Update available", busy=False)
             elif ok:
                 self.update_available = False
                 if self.update_button is not None:
                     self.update_button.set_label("Check for update")
-                self.set_status("Up to date", busy=False)
             else:
-                self.set_status("Update check failed", busy=False)
                 self.show_error(message or "Update check failed")
             return False
 
         if ok:
-            self.set_status("Backend ready", busy=False)
             if self.webview is not None:
                 self.webview.load_uri(self.url)
         else:
-            self.set_status("Backend failed — see details", busy=False)
             self.show_error(message or "Unknown launcher error")
         return False  # GLib idle callbacks must return False
 
@@ -299,32 +255,15 @@ class LittleBoyApp(Gtk.Application):
         dialog.run()
         dialog.destroy()
 
-    def on_start(self, _button: Gtk.Button) -> None:
-        self.set_status("Starting backend…", busy=True)
-        threading.Thread(target=self.run_cli, args=("restart",), daemon=True).start()
-
-    def on_stop(self, _button: Gtk.Button) -> None:
-        self.set_status("Stopping backend…", busy=True)
-        threading.Thread(target=self.run_cli, args=("stop",), daemon=True).start()
-
-    def on_reload(self, _button: Gtk.Button) -> None:
-        if self.webview is not None:
-            self.webview.reload()
-
-    def on_browser(self, _button: Gtk.Button) -> None:
-        import webbrowser
-
-        webbrowser.open(self.url)
-
     def on_update(self, _button: Gtk.Button) -> None:
         if self.update_available:
             self.update_available = False
             if self.update_button is not None:
                 self.update_button.set_label("Check for update")
-            self.set_status("Updating container image…", busy=True)
+            self.set_busy(True)
             threading.Thread(target=self.run_cli, args=("update",), daemon=True).start()
         else:
-            self.set_status("Checking for update…", busy=True)
+            self.set_busy(True)
             threading.Thread(target=self.run_cli, args=("check-update",), daemon=True).start()
 
 
