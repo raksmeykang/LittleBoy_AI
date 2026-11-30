@@ -59,7 +59,7 @@ cat > "$WRAPPER" <<EOF
 export LITTLEBIT_ROOT=$ROOT_Q
 export LITTLEBIT_LAUNCHER_BINARY=$BIN_Q
 export LITTLEBIT_ICON=$ICON_Q
-exec $PY_Q $APP_Q "\$@"
+exec -a "LittleBoy AI" $PY_Q $APP_Q "\$@"
 EOF
 chmod 755 "$WRAPPER"
 

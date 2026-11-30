@@ -47,11 +47,11 @@ if git -C "$ROOT" rev-parse HEAD >/dev/null 2>&1; then
 fi
 
 cat > "$STAGE/usr/bin/littleboy-ai-app" <<'EOF'
-#!/bin/sh
+#!/bin/bash
 export LITTLEBIT_ROOT=/usr/share/littleboy-ai/project
 export LITTLEBIT_LAUNCHER_BINARY=/usr/bin/littleboy-ai
 export LITTLEBIT_ICON=/usr/share/icons/hicolor/192x192/apps/littleboy-ai.png
-exec python3 /usr/share/littleboy-ai/littleboy_app.py "$@"
+exec -a "LittleBoy AI" python3 /usr/share/littleboy-ai/littleboy_app.py "$@"
 EOF
 chmod 755 "$STAGE/usr/bin/littleboy-ai-app"
 
