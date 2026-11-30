@@ -19,10 +19,40 @@
 
       <nav class="nav" aria-label="Main navigation">
         <button class="nav-item active" data-page="chat"><span class="nav-icon">💬</span><span>Chat</span></button>
-        <button class="nav-item" data-page="models"><span class="nav-icon">📦</span><span>LLM Models <span class="nav-sub">(LittleBit, Strata, MLX)</span></span></button>
-        <button class="nav-item" data-page="comfyui"><span class="nav-icon">🖼️</span><span>Media Models <span class="nav-sub">(ComfyUI, NPU)</span></span></button>
-        <button class="nav-item" data-page="train"><span class="nav-icon">🧪</span><span>Training <span class="nav-sub">(LittleBit, LoRA · AI-Toolkit)</span></span></button>
-        <button class="nav-item" data-page="api"><span class="nav-icon">🔌</span><span>API <span class="nav-sub">(LLM, Media)</span></span></button>
+
+        <div class="nav-group">
+          <button class="nav-item nav-parent" data-page="models"><span class="nav-icon">📦</span><span>LLM Models</span><span class="nav-caret">▾</span></button>
+          <div class="nav-submenu">
+            <button class="nav-subitem" data-page="littlebit-models">LittleBit</button>
+            <button class="nav-subitem" data-page="strata-models">Strata</button>
+            <button class="nav-subitem" data-page="mlx-models">MLX</button>
+          </div>
+        </div>
+
+        <div class="nav-group">
+          <button class="nav-item nav-parent" data-page="comfyui"><span class="nav-icon">🖼️</span><span>Media Models</span><span class="nav-caret">▾</span></button>
+          <div class="nav-submenu">
+            <button class="nav-subitem" data-page="comfyui-media">ComfyUI</button>
+            <button class="nav-subitem" data-page="npu-media">NPU</button>
+          </div>
+        </div>
+
+        <div class="nav-group">
+          <button class="nav-item nav-parent" data-page="train"><span class="nav-icon">🧪</span><span>Training</span><span class="nav-caret">▾</span></button>
+          <div class="nav-submenu">
+            <button class="nav-subitem" data-page="littlebit-training">LittleBit</button>
+            <button class="nav-subitem" data-page="lora-training">LoRA train [using AI-Toolkit]</button>
+          </div>
+        </div>
+
+        <div class="nav-group">
+          <button class="nav-item nav-parent" data-page="api"><span class="nav-icon">🔌</span><span>API</span><span class="nav-caret">▾</span></button>
+          <div class="nav-submenu">
+            <button class="nav-subitem" data-page="api-llm">LLM</button>
+            <button class="nav-subitem" data-page="api-media">Media</button>
+          </div>
+        </div>
+
         <button class="nav-item" data-page="settings"><span class="nav-icon">⚙️</span><span>Settings</span></button>
       </nav>
 
@@ -101,7 +131,7 @@
 
       <!-- ----------------------------------------------------------- MODELS -->
       <section id="page-models" class="page">
-        <div class="card">
+        <div class="card" id="llm-storage-card">
           <div class="card-head"><h2>LLM model library</h2><span class="muted small">Manual directory · downloads + scan</span></div>
           <p class="muted small">Choose where GGUF/Strata/MLX downloads are stored. Scanning adds existing model files from this directory and its subfolders to the library.</p>
           <div class="form-row wrap">
@@ -124,12 +154,12 @@
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-head"><h2>Curated catalog</h2><span class="muted small">Verified LittleBit, Strata and ComfyUI repositories</span></div>
+        <div class="card" id="catalog-card">
+          <div class="card-head"><h2>Curated catalog</h2><span class="muted small" id="catalog-label">Verified LittleBit, Strata and ComfyUI repositories</span></div>
           <div id="catalog-grid" class="card-grid"></div>
         </div>
 
-        <div class="card">
+        <div class="card" id="hf-card">
           <h2>Freedom download · any Hugging Face model</h2>
           <p class="muted small">Search Hugging Face, pick a file (GGUF, safetensors…), and the backend will stream it into your model library.</p>
           <div class="form-row">
@@ -195,7 +225,7 @@
         <div class="notice">
           <strong>ComfyUI bridge:</strong> model files are managed here; workflows run in your ComfyUI server. The launcher exposes a ComfyUI-compatible API at <code>/comfy/api/…</code> and a small frontend at <a href="/comfy/" target="_blank" rel="noreferrer">/comfy/</a>.
         </div>
-        <div class="card">
+        <div class="card" id="media-storage-card">
           <div class="card-head"><h2>Media model library</h2><span class="muted small">ComfyUI · manual directory · scan</span></div>
           <p class="muted small">Choose where ComfyUI checkpoints, LoRAs, VAEs and other media models are stored. Scanning adds existing files from the ComfyUI folder tree to the library.</p>
           <div class="form-row wrap">
@@ -206,7 +236,7 @@
           </div>
           <p id="media-dir-status" class="muted small">Default: ~/.littlebit-launcher/comfyui/models</p>
         </div>
-        <div class="grid-2">
+        <div class="grid-2" id="comfy-grid">
           <div class="card">
             <div class="card-head"><h2>Server status</h2><span id="comfy-badge" class="badge">checking…</span></div>
             <div id="comfy-status" class="kv"></div>
@@ -221,12 +251,12 @@
             <div id="comfy-folders" class="list"></div>
           </div>
         </div>
-        <div class="card">
+        <div class="card" id="npu-card">
           <div class="card-head"><h2>NPU / native sidecar models</h2><span id="npu-model-count" class="badge">0</span></div>
           <p class="muted small">Discovered from the native GPU/NPU sidecar; available in Chat as <code>android:&lt;name&gt;</code>.</p>
           <div id="npu-models" class="list"></div>
         </div>
-        <div class="card">
+        <div class="card" id="comfy-outputs-card">
           <div class="card-head"><h2>Output images</h2><span id="comfy-output-count" class="badge">0</span></div>
           <p class="muted small">Served through <code>/comfy/view</code> from your ComfyUI output folder.</p>
           <div id="comfy-outputs" class="card-grid"></div>
@@ -235,10 +265,20 @@
 
       <!-- ------------------------------------------------------------ TRAIN -->
       <section id="page-train" class="page">
-        <div class="notice">
+        <div class="notice" id="train-notice">
           <strong>Heads up:</strong> the sub‑1‑bit LittleBit recipe is research code. It needs a CUDA GPU, several hours, and the LittleBit repo is non‑commercial (CC BY‑NC 4.0). Training outputs are not auto‑installed as chat models.
         </div>
-        <div class="grid-2">
+        <div class="card" id="lora-toolkit-card" hidden>
+          <h2>LoRA train [using AI-Toolkit]</h2>
+          <p class="muted">Use the <strong>Custom command</strong> recipe to run
+            <a href="https://github.com/ostris/ai-toolkit" target="_blank" rel="noreferrer">AI-Toolkit</a>
+            inside the training directory. Clone the toolkit, install its Python dependencies, then run its LoRA training command.</p>
+          <pre class="code-block">git clone https://github.com/ostris/ai-toolkit.git
+cd ai-toolkit
+pip install -r requirements.txt
+python run.py configs/your-lora-config.yml</pre>
+        </div>
+        <div class="grid-2" id="train-grid">
           <div class="card">
             <h2>Recipes</h2>
             <div id="train-presets" class="list"></div>
@@ -251,7 +291,7 @@
             </form>
           </div>
         </div>
-        <div class="grid-2">
+        <div class="grid-2" id="train-jobs-grid">
           <div class="card">
             <div class="card-head"><h2>Jobs</h2><span id="job-count" class="badge">0</span></div>
             <div id="train-jobs" class="list"></div>
@@ -273,24 +313,24 @@
             <button id="copy-base" class="btn ghost">Copy base URL</button>
           </div>
           <div class="table-wrap">
-            <table class="table">
+            <table class="table" id="api-table">
               <thead><tr><th>Method</th><th>Endpoint</th><th>Purpose</th></tr></thead>
               <tbody>
-                <tr><td><span class="method get">GET</span></td><td><code>/api/health</code></td><td>Status, paths and engine availability</td></tr>
-                <tr><td><span class="method get">GET</span></td><td><code>/api/models</code></td><td>List local models</td></tr>
-                <tr><td><span class="method get">GET</span></td><td><code>/api/hardware</code></td><td>Android chip/GPU/NPU detection + sidecar status</td></tr>
-                <tr><td><span class="method get">GET</span></td><td><code>/api/strata</code></td><td>Strata CLI/server status and discovered models</td></tr>
-                <tr><td><span class="method post">POST</span></td><td><code>/api/strata/launch</code></td><td>Start Strata with a model path, preset or pack</td></tr>
-                <tr><td><span class="method post">POST</span></td><td><code>/api/strata/stop</code></td><td>Stop the running Strata launch</td></tr>
-                <tr><td><span class="method get">GET</span></td><td><code>/api/comfyui/status</code></td><td>ComfyUI server/folder status</td></tr>
-                <tr><td><span class="method get">GET</span></td><td><code>/comfy/api/models</code></td><td>ComfyUI-compatible model discovery</td></tr>
-                <tr><td><span class="method post">POST</span></td><td><code>/comfy/api/prompt</code></td><td>Queue a ComfyUI workflow (proxied)</td></tr>
-                <tr><td><span class="method ws">WS</span></td><td><code>/comfy/ws</code></td><td>ComfyUI execution/progress events (proxied)</td></tr>
-                <tr><td><span class="method post">POST</span></td><td><code>/api/models/download</code></td><td>Download a Hugging Face file</td></tr>
-                <tr><td><span class="method post">POST</span></td><td><code>/api/chat</code></td><td>Native chat with SSE streaming</td></tr>
-                <tr><td><span class="method get">GET</span></td><td><code>/v1/models</code></td><td>OpenAI-compatible model list</td></tr>
-                <tr><td><span class="method post">POST</span></td><td><code>/v1/chat/completions</code></td><td>OpenAI-compatible chat (stream or JSON)</td></tr>
-                <tr><td><span class="method get">GET</span></td><td><code>/docs</code></td><td>Interactive Swagger documentation</td></tr>
+                <tr data-group="common"><td><span class="method get">GET</span></td><td><code>/api/health</code></td><td>Status, paths and engine availability</td></tr>
+                <tr data-group="common"><td><span class="method get">GET</span></td><td><code>/api/models</code></td><td>List local models</td></tr>
+                <tr data-group="media"><td><span class="method get">GET</span></td><td><code>/api/hardware</code></td><td>Android chip/GPU/NPU detection + sidecar status</td></tr>
+                <tr data-group="llm"><td><span class="method get">GET</span></td><td><code>/api/strata</code></td><td>Strata CLI/server status and discovered models</td></tr>
+                <tr data-group="llm"><td><span class="method post">POST</span></td><td><code>/api/strata/launch</code></td><td>Start Strata with a model path, preset or pack</td></tr>
+                <tr data-group="llm"><td><span class="method post">POST</span></td><td><code>/api/strata/stop</code></td><td>Stop the running Strata launch</td></tr>
+                <tr data-group="media"><td><span class="method get">GET</span></td><td><code>/api/comfyui/status</code></td><td>ComfyUI server/folder status</td></tr>
+                <tr data-group="media"><td><span class="method get">GET</span></td><td><code>/comfy/api/models</code></td><td>ComfyUI-compatible model discovery</td></tr>
+                <tr data-group="media"><td><span class="method post">POST</span></td><td><code>/comfy/api/prompt</code></td><td>Queue a ComfyUI workflow (proxied)</td></tr>
+                <tr data-group="media"><td><span class="method ws">WS</span></td><td><code>/comfy/ws</code></td><td>ComfyUI execution/progress events (proxied)</td></tr>
+                <tr data-group="common"><td><span class="method post">POST</span></td><td><code>/api/models/download</code></td><td>Download a Hugging Face file</td></tr>
+                <tr data-group="llm"><td><span class="method post">POST</span></td><td><code>/api/chat</code></td><td>Native chat with SSE streaming</td></tr>
+                <tr data-group="llm"><td><span class="method get">GET</span></td><td><code>/v1/models</code></td><td>OpenAI-compatible model list</td></tr>
+                <tr data-group="llm"><td><span class="method post">POST</span></td><td><code>/v1/chat/completions</code></td><td>OpenAI-compatible chat (stream or JSON)</td></tr>
+                <tr data-group="common"><td><span class="method get">GET</span></td><td><code>/docs</code></td><td>Interactive Swagger documentation</td></tr>
               </tbody>
             </table>
           </div>

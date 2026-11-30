@@ -5,12 +5,37 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const PAGE_META = {
   chat: ["Chat", "Talk to a locally running model."],
-  models: ["LLM Models (LittleBit, Strata, MLX)", "Fetch, manage and select LittleBit, Strata and MLX models."],
-  comfyui: ["Media Models (ComfyUI, NPU)", "Manage ComfyUI models and NPU sidecar models."],
-  train: ["Training (LittleBit, LoRA train [using AI-Toolkit])", "Run LittleBit distillation and AI-Toolkit LoRA jobs."],
-  api: ["API (LLM, Media)", "Expose the same LLM and media APIs to clients on your network."],
+  models: ["LLM Models", "Fetch, manage and select LittleBit, Strata and MLX models."],
+  "littlebit-models": ["LLM Models · LittleBit", "LittleBit GGUF and sub-1-bit model downloads."],
+  "strata-models": ["LLM Models · Strata", "Download and launch Strata packs."],
+  "mlx-models": ["LLM Models · MLX", "Apple Silicon MLX model repositories."],
+  comfyui: ["Media Models", "Manage ComfyUI models and NPU sidecar models."],
+  "comfyui-media": ["Media Models · ComfyUI", "Manage checkpoints, LoRAs, VAEs and ComfyUI outputs."],
+  "npu-media": ["Media Models · NPU", "Native sidecar models exposed as android:<name>."],
+  train: ["Training", "Run LittleBit distillation and AI-Toolkit LoRA jobs."],
+  "littlebit-training": ["Training · LittleBit", "Run the LittleBit sub-1-bit distillation recipes."],
+  "lora-training": ["Training · LoRA [using AI-Toolkit]", "Run LoRA jobs with AI-Toolkit via a custom command."],
+  api: ["API", "Expose the same LLM and media APIs to clients on your network."],
+  "api-llm": ["API · LLM", "OpenAI-compatible chat and model endpoints."],
+  "api-media": ["API · Media", "ComfyUI-compatible model, prompt and event endpoints."],
   settings: ["Settings", "Engines, server options and storage paths."],
 };
+
+const PAGE_VIEWS = {
+  "littlebit-models": { base: "models", kind: "littlebit" },
+  "strata-models": { base: "models", kind: "strata" },
+  "mlx-models": { base: "models", kind: "mlx" },
+  "comfyui-media": { base: "comfyui", kind: "comfyui" },
+  "npu-media": { base: "comfyui", kind: "npu" },
+  "littlebit-training": { base: "train", kind: "littlebit-train" },
+  "lora-training": { base: "train", kind: "lora-train" },
+  "api-llm": { base: "api", kind: "llm" },
+  "api-media": { base: "api", kind: "media" },
+};
+
+function currentView() {
+  return PAGE_VIEWS[state.activePage] || { base: state.activePage, kind: "" };
+}
 
 const state = {
   activePage: "chat",
@@ -171,26 +196,135 @@ document.addEventListener("DOMContentLoaded", () => {
   bindComfy();
   bindStorage();
   bindSettings();
+  const initial = pageFromHash();
+  if (initial && initial !== "chat") showPage(initial, false);
   refreshAll();
   setInterval(poll, 1600);
 });
 
+function pageFromHash() {
+  const page = (location.hash || "").replace(/^#\/?/, "");
+  return PAGE_META[page] ? page : "chat";
+}
+
 function bindNavigation() {
-  $$(".nav-item").forEach((item) => {
-    item.addEventListener("click", () => {
-      state.activePage = item.dataset.page;
-      $$(".nav-item").forEach((n) => n.classList.toggle("active", n === item));
-      $$(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${state.activePage}`));
-      const [title, subtitle] = PAGE_META[state.activePage];
-      $("#page-title").textContent = title;
-      $("#page-subtitle").textContent = subtitle;
-      if (state.activePage === "api") renderApi();
-      if (state.activePage === "comfyui") refreshComfy();
-      if (state.activePage === "settings") { fillSettings(); renderAndroidHardware(); renderStrataStatus(); }
-      poll();
-    });
+  $$(".nav-item, .nav-subitem").forEach((item) => {
+    item.addEventListener("click", () => showPage(item.dataset.page));
   });
+  window.addEventListener("hashchange", () => showPage(pageFromHash(), false));
   $("#refresh-btn").addEventListener("click", refreshAll);
+}
+
+function showPage(page, updateHash = true) {
+  if (!PAGE_META[page]) return;
+  state.activePage = page;
+  const view = currentView();
+  $$(".nav-item, .nav-subitem").forEach((item) => {
+    const group = item.closest(".nav-group");
+    const own = item.dataset.page === page;
+    const parent = group && item.classList.contains("nav-parent") && group.querySelector(`[data-page="${page}"]`);
+    item.classList.toggle("active", own || Boolean(parent));
+  });
+  $$(".page").forEach((section) => section.classList.toggle("active", section.id === `page-${view.base}`));
+  const [title, subtitle] = PAGE_META[page];
+  $("#page-title").textContent = title;
+  $("#page-subtitle").textContent = subtitle;
+  if (updateHash) history.replaceState(null, "", `#/${page}`);
+  applyPageFilters();
+  if (view.base === "api") renderApi();
+  if (view.base === "comfyui") refreshComfy();
+  if (view.base === "settings") { fillSettings(); renderAndroidHardware(); renderStrataStatus(); }
+  poll();
+}
+
+function visibleCatalog() {
+  const { kind } = currentView();
+  if (kind === "littlebit") {
+    return state.catalog.filter((item) => item.tags.includes("littlebit") && item.fmt !== "comfyui");
+  }
+  if (kind === "strata") {
+    return state.catalog.filter((item) => item.fmt === "strata" || item.engine === "strata");
+  }
+  if (kind === "mlx") {
+    return state.catalog.filter((item) => item.fmt === "mlx" || item.engine === "mlx");
+  }
+  return state.catalog;
+}
+
+function visibleModels() {
+  const { kind } = currentView();
+  if (kind === "littlebit") {
+    return state.models.filter((model) => {
+      const text = `${model.name} ${model.repo_id || ""} ${model.id}`.toLowerCase();
+      return text.includes("littlebit") || (model.fmt === "gguf" && model.engine !== "strata");
+    });
+  }
+  if (kind === "strata") {
+    return state.models.filter((model) => {
+      const text = `${model.name} ${model.repo_id || ""} ${model.id}`.toLowerCase();
+      return model.fmt === "strata" || model.engine === "strata" || text.includes("strata");
+    });
+  }
+  if (kind === "mlx") {
+    return state.models.filter((model) => model.fmt === "mlx" || model.engine === "mlx");
+  }
+  return state.models;
+}
+
+function visiblePresets() {
+  const { kind } = currentView();
+  if (kind === "littlebit-train") {
+    return state.presets.filter((preset) => preset.id.startsWith("littlebit"));
+  }
+  if (kind === "lora-train") {
+    return state.presets.filter((preset) => {
+      const text = `${preset.id} ${preset.title} ${preset.description}`.toLowerCase();
+      return /lora|ai-toolkit|custom/.test(text);
+    });
+  }
+  return state.presets;
+}
+
+function applyPageFilters() {
+  const { base, kind } = currentView();
+
+  if (base === "models") {
+    const label = $("#catalog-label");
+    if (label) {
+      label.textContent = {
+        littlebit: "Verified LittleBit repositories",
+        strata: "Verified Strata packs",
+        mlx: "Verified MLX repositories",
+      }[kind] || "Verified LittleBit, Strata and ComfyUI repositories";
+    }
+    renderInstalled();
+    renderDownloads();
+    renderCatalog();
+  }
+
+  if (base === "comfyui") {
+    const npuOnly = kind === "npu";
+    const comfyOnly = kind === "comfyui";
+    $("#media-storage-card").hidden = npuOnly;
+    $("#comfy-grid").hidden = npuOnly;
+    $("#comfy-outputs-card").hidden = npuOnly;
+    $("#npu-card").hidden = comfyOnly;
+  }
+
+  if (base === "train") {
+    const lora = kind === "lora-train";
+    $("#train-notice").hidden = lora;
+    $("#lora-toolkit-card").hidden = !lora;
+    renderPresets();
+  }
+
+  if (base === "api") {
+    const group = kind === "llm" || kind === "media" ? kind : "";
+    $$("#api-table tbody tr").forEach((row) => {
+      const rowGroup = row.dataset.group || "common";
+      row.hidden = Boolean(group) && rowGroup !== "common" && rowGroup !== group;
+    });
+  }
 }
 
 async function refreshAll() {
@@ -238,6 +372,7 @@ async function refreshAll() {
     renderComfy();
     renderPaths();
     renderApi();
+    applyPageFilters();
   } catch (err) {
     $("#status-dot").className = "dot offline";
     $("#status-text").textContent = "Backend unreachable";
@@ -249,7 +384,8 @@ async function poll() {
   try {
     const health = await api("/api/health");
     $("#status-text").textContent = `${health.platform} · ${health.model_count ?? state.models.length} model(s)`;
-    if (state.activePage === "models") {
+    const { base } = currentView();
+    if (base === "models") {
       const [models, downloads] = await Promise.all([api("/api/models"), api("/api/downloads")]);
       state.models = models.models;
       state.downloads = downloads.jobs;
@@ -257,9 +393,10 @@ async function poll() {
       renderDownloads();
       renderCatalog();
       renderChatModelOptions();
-    } else if (state.activePage === "comfyui") {
+      applyPageFilters();
+    } else if (base === "comfyui") {
       await refreshComfy();
-    } else if (state.activePage === "train") {
+    } else if (base === "train") {
       const jobs = await api("/api/train/jobs");
       state.jobs = jobs.jobs;
       renderJobs();
@@ -506,13 +643,14 @@ function bindModels() {
 
 function renderInstalled() {
   const list = $("#installed-list");
-  $("#installed-count").textContent = state.models.length;
-  if (!state.models.length) {
-    list.innerHTML = `<p class="muted small">No models yet. Download one from the catalog below or import a local GGUF file.</p>`;
+  const models = visibleModels();
+  $("#installed-count").textContent = models.length;
+  if (!models.length) {
+    list.innerHTML = `<p class="muted small">No models in this view. Download one from the catalog below or import a local file.</p>`;
     return;
   }
   list.innerHTML = "";
-  state.models.forEach((model) => {
+  models.forEach((model) => {
     const row = document.createElement("div");
     row.className = `row${model.id === state.settings.default_model ? " selected" : ""}`;
     const main = document.createElement("div");
@@ -599,8 +737,13 @@ function renderDownloads() {
 
 function renderCatalog() {
   const grid = $("#catalog-grid");
+  const items = visibleCatalog();
   grid.innerHTML = "";
-  state.catalog.forEach((item) => {
+  if (!items.length) {
+    grid.innerHTML = `<p class="muted small">No curated models in this view. Use Freedom download below to import one.</p>`;
+    return;
+  }
+  items.forEach((item) => {
     const card = document.createElement("div");
     card.className = "model-card";
     card.innerHTML = `
@@ -757,8 +900,12 @@ function bindTraining() {
 
 function renderPresets() {
   const box = $("#train-presets");
+  const presets = visiblePresets();
+  if (!presets.some((preset) => preset.id === state.currentPreset?.id)) {
+    state.currentPreset = presets[0] || null;
+  }
   box.innerHTML = "";
-  state.presets.forEach((preset) => {
+  presets.forEach((preset) => {
     const row = document.createElement("div");
     row.className = `row${state.currentPreset?.id === preset.id ? " selected" : ""}`;
     row.style.cursor = "pointer";
@@ -767,15 +914,10 @@ function renderPresets() {
     row.addEventListener("click", () => {
       state.currentPreset = preset;
       renderPresets();
-      renderTrainFields();
     });
     box.appendChild(row);
   });
-  if (!state.currentPreset && state.presets.length) {
-    state.currentPreset = state.presets[0];
-    renderPresets();
-    renderTrainFields();
-  }
+  renderTrainFields();
 }
 
 function renderTrainFields() {
