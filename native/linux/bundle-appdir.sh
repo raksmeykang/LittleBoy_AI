@@ -48,6 +48,11 @@ tar -cf - --exclude='__pycache__' --exclude='*.pyc' -C "$ROOT" \
   Dockerfile docker-compose.yml requirements.txt requirements-llama.txt requirements-mlx.txt littlebit_launcher \
   | tar -xf - -C "$OUT/usr/share/littleboy-ai/project"
 
+# Baseline commit so the first update check knows which version was bundled.
+if git -C "$ROOT" rev-parse HEAD >/dev/null 2>&1; then
+  git -C "$ROOT" rev-parse HEAD > "$OUT/usr/share/littleboy-ai/project/.littleboy-remote-sha"
+fi
+
 cat > "$OUT/AppRun" <<'EOF'
 #!/usr/bin/env bash
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

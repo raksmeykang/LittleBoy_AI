@@ -68,11 +68,19 @@ The window starts the container via the CLI (hiding the terminal work), waits
 for `/api/health`, then loads the UI inside the WebKit view. The header bar has
 **Start**, **Stop**, **Reload**, **Browser** and **Check for update** buttons.
 
-**Check for update** compares the newest source-file timestamp with the
-`littleboy.source-stamp` label baked into the image. When sources are newer, the
-button changes to **Update**; clicking it rebuilds the image and restarts the
-backend. Equivalent CLI commands are `littleboy-ai check-update` and
-`littleboy-ai update`.
+**Check for update** queries
+`https://api.github.com/repos/raksmeykang/LittleBoy_AI/commits/main` and compares
+that commit SHA with the local checkout (or the SHA recorded when a bundle was
+packaged). When they differ, the button changes to **Update**. Clicking it
+pulls/fetches the latest sources from
+`https://github.com/raksmeykang/LittleBoy_AI`, rebuilds the container image and
+restarts the backend. If GitHub is unreachable, it falls back to comparing local
+source timestamps with the `littleboy.source-stamp` image label.
+
+Equivalent CLI commands are `littleboy-ai check-update` and `littleboy-ai update`.
+The last known SHA is stored in `~/.local/share/littleboy-ai/.littleboy-remote-sha`;
+set `LITTLEBIT_LAUNCHER_HOME` to move it. Set `LITTLEBIT_APP_FILE` if a custom
+install keeps `littleboy_app.py` somewhere unusual so updates can refresh it too.
 
 ### Debian/Ubuntu .deb installer
 
@@ -119,7 +127,8 @@ falls back to a dedicated kiosk profile.
 | `LITTLEBIT_DOCKER` | Docker-compatible CLI, default `docker` |
 | `LITTLEBIT_DOCKER_CONTEXT` | Force a context such as `kiri` |
 | `LITTLEBIT_BIND` | Host bind for port 8765, default `127.0.0.1` |
-| `LITTLEBIT_LAUNCHER_HOME` | Per-app browser profile directory (CLI `open`) |
+| `LITTLEBIT_LAUNCHER_HOME` | Per-app data directory (browser profile, last update SHA) |
+| `LITTLEBIT_APP_FILE` | Installed `littleboy_app.py` path refreshed by `update` |
 
 Data (models, settings, jobs) is in the `littlebit-data` Docker volume declared
 in `docker-compose.yml`, so it survives restarts and can be shared across

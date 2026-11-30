@@ -7,3 +7,4 @@ __pycache__/
 native/linux/target/
 native/linux/bin/
 native/linux/dist/
+.littleboy-remote-sha

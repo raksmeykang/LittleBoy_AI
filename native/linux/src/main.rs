@@ -19,6 +19,9 @@ const CONTAINER: &str = "littleboy-ai";
 const IMAGE: &str = "littleboy-ai:local";
 const DEFAULT_URL: &str = "http://127.0.0.1:8765/";
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(180);
+const REPO_API: &str = "https://api.github.com/repos/raksmeykang/LittleBoy_AI/commits/main";
+const REPO_TARBALL: &str = "https://github.com/raksmeykang/LittleBoy_AI/archive/refs/heads/main.tar.gz";
+const SHA_FILE: &str = ".littleboy-remote-sha";
 
 const CHROMIUM_BROWSERS: &[&str] = &[
     "google-chrome-stable",
@@ -432,8 +435,8 @@ Commands:
   stop        Stop and remove the backend container
   restart     Stop, then start
   status      Show engine, container and health status
-  check-update  Compare source files with the built image label
-  update      Rebuild the image and restart the backend
+  check-update  Compare the local version with the GitHub repository
+  update      Fetch latest sources from GitHub, rebuild and restart
   logs        Follow backend logs
   doctor      Check Kiri/Docker, browser and project prerequisites
 
@@ -454,6 +457,7 @@ Environment:
   LITTLEBIT_BIND             Host bind for port 8765 (default: 127.0.0.1)
   LITTLEBIT_FIREFOX_MODE     kiosk (default) or window
   LITTLEBIT_LAUNCHER_HOME    Launcher profile/data directory
+  LITTLEBIT_APP_FILE         Installed app code path (used by source refresh)
 "
     );
 }
@@ -498,14 +502,228 @@ fn start(root: &Path, engine: &Engine, options: &Options, url: &str) -> i32 {
     0
 }
 
+fn http_get(url: &str) -> Option<String> {
+    if let Ok(output) = Command::new("curl")
+        .args(["-fsSL", "--max-time", "30", url])
+        .output()
+    {
+        if output.status.success() {
+            return Some(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+    }
+    let script = format!(
+        "import urllib.request;print(urllib.request.urlopen({url:?}, timeout=30).read().decode())"
+    );
+    let output = Command::new("python3").args(["-c", &script]).output().ok()?;
+    if output.status.success() {
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        None
+    }
+}
+
+fn extract_sha(body: &str) -> Option<String> {
+    for marker in ["\"sha\": \"", "\"sha\":\""] {
+        if let Some(index) = body.find(marker) {
+            let rest = &body[index + marker.len()..];
+            let sha: String = rest
+                .chars()
+                .take_while(|character| character.is_ascii_hexdigit())
+                .take(40)
+                .collect();
+            if sha.len() == 40 {
+                return Some(sha);
+            }
+        }
+    }
+    None
+}
+
+fn remote_sha() -> Option<String> {
+    extract_sha(&http_get(REPO_API)?)
+}
+
+fn git_sha(root: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!sha.is_empty()).then_some(sha)
+}
+
+fn sha_path() -> PathBuf {
+    launcher_data_dir().join(SHA_FILE)
+}
+
+fn stored_sha() -> Option<String> {
+    let sha = fs::read_to_string(sha_path()).ok()?.trim().to_string();
+    (!sha.is_empty()).then_some(sha)
+}
+
+fn bundled_sha(root: &Path) -> Option<String> {
+    let sha = fs::read_to_string(root.join(SHA_FILE)).ok()?.trim().to_string();
+    (!sha.is_empty()).then_some(sha)
+}
+
+fn current_sha(root: &Path) -> Option<String> {
+    git_sha(root).or_else(stored_sha).or_else(|| bundled_sha(root))
+}
+
+fn write_sha(sha: &str) {
+    let path = sha_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, format!("{sha}\n"));
+}
+
+fn download_file(url: &str, path: &Path) -> bool {
+    if let Some(target) = path.to_str() {
+        if let Ok(status) = Command::new("curl")
+            .args(["-fsSL", "--max-time", "120", "-o", target, url])
+            .status()
+        {
+            if status.success() {
+                return true;
+            }
+        }
+    }
+    let script = format!(
+        "import urllib.request;open({path:?},'wb').write(urllib.request.urlopen({url:?},timeout=120).read())"
+    );
+    match Command::new("python3").args(["-c", &script]).status() {
+        Ok(status) => status.success(),
+        Err(_) => false,
+    }
+}
+
+fn copy_dir(source: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        if entry.metadata()?.is_dir() {
+            copy_dir(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn update_sources(root: &Path, remote_sha: &str) -> bool {
+    if root.join(".git").exists() {
+        note("pulling latest sources from GitHub...");
+        let mut pull = Command::new("git");
+        pull.arg("-C").arg(root).args(["pull", "--ff-only", "origin", "main"]);
+        if !run(&mut pull) {
+            return false;
+        }
+        write_sha(remote_sha);
+        return true;
+    }
+
+    // Bundled installs have no git checkout: fetch the source archive instead.
+    note("downloading latest source from GitHub...");
+    let temp = env::temp_dir().join(format!("littleboy-update-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    if fs::create_dir_all(&temp).is_err() {
+        fail("could not create a temporary update directory");
+        return false;
+    }
+    let archive = temp.join("main.tar.gz");
+    if !download_file(REPO_TARBALL, &archive) || !run(Command::new("tar").args([
+        "-xzf",
+        archive.to_str().unwrap_or("main.tar.gz"),
+        "-C",
+        temp.to_str().unwrap_or("."),
+    ])) {
+        fail("could not download/extract the GitHub source archive");
+        return false;
+    }
+
+    let extracted = temp.join("LittleBoy_AI-main");
+    for name in [
+        "Dockerfile",
+        "docker-compose.yml",
+        "requirements.txt",
+        "requirements-llama.txt",
+        "requirements-mlx.txt",
+    ] {
+        let from = extracted.join(name);
+        if from.exists() && fs::copy(&from, root.join(name)).is_err() {
+            fail(&format!("could not update {name}; a system-wide install may need root"));
+            return false;
+        }
+    }
+    if copy_dir(
+        &extracted.join("littlebit_launcher"),
+        &root.join("littlebit_launcher"),
+    )
+    .is_err()
+    {
+        fail("could not update littlebit_launcher/; a system-wide install may need root");
+        return false;
+    }
+
+    // Installed bundles keep littleboy_app.py outside the project directory.
+    let source_app = extracted.join("native/linux/app/littleboy_app.py");
+    let mut candidates = Vec::new();
+    if let Ok(configured) = env::var("LITTLEBIT_APP_FILE") {
+        candidates.push(PathBuf::from(configured));
+    }
+    candidates.push(launcher_data_dir().join("littleboy_app.py"));
+    candidates.push(PathBuf::from("/usr/share/littleboy-ai/littleboy_app.py"));
+    candidates.push(root.join("native/linux/app/littleboy_app.py"));
+    for app_file in candidates {
+        if app_file.exists() {
+            if fs::copy(&source_app, &app_file).is_err() {
+                note(&format!("could not refresh app code at {}", app_file.display()));
+            } else {
+                note(&format!("refreshed app code at {}", app_file.display()));
+            }
+        }
+    }
+
+    write_sha(remote_sha);
+    let _ = fs::remove_dir_all(&temp);
+    true
+}
+
 fn check_update(root: &Path, engine: &Engine) -> i32 {
+    if let Some(sha) = remote_sha() {
+        println!(
+            "{}",
+            if current_sha(root).as_deref() == Some(sha.as_str()) {
+                "up to date"
+            } else {
+                "update available"
+            }
+        );
+        println!("local:  {}", current_sha(root).unwrap_or_else(|| "unknown".to_string()));
+        println!("remote: {sha}");
+        return 0;
+    }
+
+    // Offline fallback: compare local sources with the built image label.
+    note("GitHub unreachable; comparing local sources with the built image");
     let current = source_stamp(root);
     let built = image_stamp(engine);
-    if built.map(|stamp| stamp >= current).unwrap_or(false) {
-        println!("up to date");
-    } else {
-        println!("update available");
-    }
+    println!(
+        "{}",
+        if built.map(|stamp| stamp >= current).unwrap_or(false) {
+            "up to date"
+        } else {
+            "update available"
+        }
+    );
     0
 }
 
@@ -513,6 +731,14 @@ fn update(root: &Path, engine: &Engine, options: &Options, url: &str) -> i32 {
     if !engine.reachable() {
         fail(&format!("{} is not reachable", engine.label()));
         return 1;
+    }
+
+    if let Some(sha) = remote_sha() {
+        if !update_sources(root, &sha) {
+            return 1;
+        }
+    } else {
+        note("GitHub unreachable; rebuilding from local sources");
     }
 
     let stamp = source_stamp(root).to_string();
