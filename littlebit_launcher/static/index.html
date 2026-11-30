@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LittleBoy AI</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#7c8cff" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark">BA</span>
+        <span class="brand-text"><strong>LittleBoy</strong><small>AI</small></span>
+      </div>
+
+      <nav class="nav" aria-label="Main navigation">
+        <button class="nav-item active" data-page="chat"><span class="nav-icon">💬</span><span>Chat</span></button>
+        <button class="nav-item" data-page="models"><span class="nav-icon">📦</span><span>Models</span></button>
+        <button class="nav-item" data-page="comfyui"><span class="nav-icon">🖼️</span><span>ComfyUI</span></button>
+        <button class="nav-item" data-page="train"><span class="nav-icon">🧪</span><span>Training</span></button>
+        <button class="nav-item" data-page="api"><span class="nav-icon">🔌</span><span>API</span></button>
+        <button class="nav-item" data-page="settings"><span class="nav-icon">⚙️</span><span>Settings</span></button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-line"><span id="status-dot" class="dot"></span><span id="status-text">Connecting…</span></div>
+        <small id="version-label">LittleBoy AI</small>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Chat</h1>
+          <p id="page-subtitle">Talk to a locally running model.</p>
+        </div>
+        <div class="topbar-actions">
+          <select id="engine-select" class="select compact" title="Inference engine"></select>
+          <button id="refresh-btn" class="btn ghost" title="Refresh state">↻ Refresh</button>
+        </div>
+      </header>
+
+      <!-- ------------------------------------------------------------ CHAT -->
+      <section id="page-chat" class="page active">
+        <div class="chat-layout">
+          <div class="card chat-card">
+            <div id="chat-log" class="chat-log">
+              <div class="empty-state">
+                <div class="empty-icon">🐳</div>
+                <h3>Ready when you are</h3>
+                <p>Download a LittleBit GGUF model from the <strong>Models</strong> tab, select it here, and start chatting.</p>
+              </div>
+            </div>
+            <form id="chat-form" class="composer">
+              <textarea id="chat-input" rows="3" placeholder="Ask anything… (Shift+Enter for a new line)"></textarea>
+              <div class="composer-actions">
+                <span id="chat-meta" class="muted small">No model selected</span>
+                <span class="spacer"></span>
+                <button type="button" id="stop-btn" class="btn ghost hidden">Stop</button>
+                <button type="submit" id="send-btn" class="btn primary">Send ▸</button>
+              </div>
+            </form>
+          </div>
+
+          <aside class="chat-side">
+            <div class="card">
+              <h3>Chat settings</h3>
+              <label class="field-label" for="chat-model">Model</label>
+              <select id="chat-model" class="select"></select>
+
+              <label class="field-label" for="system-prompt">System prompt</label>
+              <textarea id="system-prompt" class="input" rows="3">You are a helpful, concise assistant.</textarea>
+
+              <label class="field-label" for="max-tokens">Max tokens <span id="max-tokens-value" class="muted">1024</span></label>
+              <input id="max-tokens" type="range" min="64" max="4096" step="64" value="1024" />
+
+              <label class="field-label" for="temperature">Temperature <span id="temperature-value" class="muted">0.7</span></label>
+              <input id="temperature" type="range" min="0" max="2" step="0.1" value="0.7" />
+
+              <details class="advanced">
+                <summary>Advanced</summary>
+                <label class="field-label" for="top-p">Top-p <span id="top-p-value" class="muted">0.9</span></label>
+                <input id="top-p" type="range" min="0" max="1" step="0.05" value="0.9" />
+                <label class="check"><input id="hide-thinking" type="checkbox" checked /> Collapse &lt;think&gt; blocks</label>
+              </details>
+
+              <button id="clear-chat" class="btn ghost wide">Clear conversation</button>
+            </div>
+            <div id="engine-status-card" class="card engine-status"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ----------------------------------------------------------- MODELS -->
+      <section id="page-models" class="page">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Installed models</h2><span id="installed-count" class="badge">0</span></div>
+            <div id="installed-list" class="list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Active downloads</h2><span id="download-count" class="badge">0</span></div>
+            <div id="download-list" class="list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Curated catalog</h2><span class="muted small">Verified LittleBit, Strata and ComfyUI repositories</span></div>
+          <div id="catalog-grid" class="card-grid"></div>
+        </div>
+
+        <div class="card">
+          <h2>Freedom download · any Hugging Face model</h2>
+          <p class="muted small">Search Hugging Face, pick a file (GGUF, safetensors…), and the backend will stream it into your model library.</p>
+          <div class="form-row">
+            <input id="hf-query" class="input" placeholder="Search e.g. qwen3 gguf" />
+            <button id="hf-search-btn" class="btn ghost">Search</button>
+          </div>
+          <div id="hf-results" class="hf-results"></div>
+          <div class="form-row wrap">
+            <input id="hf-repo" class="input grow" placeholder="owner/model" />
+            <button id="hf-files-btn" class="btn ghost">List files</button>
+          </div>
+          <div id="hf-files" class="hf-results"></div>
+          <div class="form-row wrap">
+            <select id="hf-filename" class="select"><option value="">Choose a file…</option></select>
+            <input id="hf-name" class="input" placeholder="Display name (optional)" />
+            <select id="hf-format" class="select">
+              <option value="">Auto format</option>
+              <option value="gguf">GGUF</option>
+              <option value="safetensors">Safetensors</option>
+              <option value="mlx">MLX</option>
+              <option value="strata">Strata (.strata)</option>
+              <option value="comfyui">ComfyUI model</option>
+            </select>
+            <select id="hf-comfy-folder" class="select" title="ComfyUI destination folder">
+              <option value="">No ComfyUI folder</option>
+              <option value="checkpoints">checkpoints</option>
+              <option value="diffusion_models">diffusion_models</option>
+              <option value="loras">loras</option>
+              <option value="vae">vae</option>
+              <option value="controlnet">controlnet</option>
+              <option value="clip">clip / text_encoders</option>
+              <option value="clip_vision">clip_vision</option>
+              <option value="embeddings">embeddings</option>
+              <option value="upscale_models">upscale_models</option>
+            </select>
+            <button id="hf-download-btn" class="btn primary">Download</button>
+          </div>
+          <details class="advanced">
+            <summary>Or import a local file without copying</summary>
+            <div class="form-row wrap">
+              <input id="import-path" class="input grow" placeholder="/path/to/model.gguf" />
+              <input id="import-name" class="input" placeholder="Name (optional)" />
+              <select id="import-comfy-folder" class="select" title="Copy into a ComfyUI folder">
+                <option value="">Keep in place</option>
+                <option value="checkpoints">checkpoints</option>
+                <option value="diffusion_models">diffusion_models</option>
+                <option value="loras">loras</option>
+                <option value="vae">vae</option>
+                <option value="controlnet">controlnet</option>
+                <option value="clip">clip / text_encoders</option>
+                <option value="clip_vision">clip_vision</option>
+                <option value="embeddings">embeddings</option>
+                <option value="upscale_models">upscale_models</option>
+              </select>
+              <button id="import-btn" class="btn ghost">Import</button>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- --------------------------------------------------------- COMFYUI -->
+      <section id="page-comfyui" class="page">
+        <div class="notice">
+          <strong>ComfyUI bridge:</strong> model files are managed here; workflows run in your ComfyUI server. The launcher exposes a ComfyUI-compatible API at <code>/comfy/api/…</code> and a small frontend at <a href="/comfy/" target="_blank" rel="noreferrer">/comfy/</a>.
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Server status</h2><span id="comfy-badge" class="badge">checking…</span></div>
+            <div id="comfy-status" class="kv"></div>
+            <div class="form-row wrap">
+              <button id="comfy-refresh" class="btn ghost small">Refresh status</button>
+              <a id="comfy-frontend-link" class="btn primary small" href="/comfy/" target="_blank" rel="noreferrer">Open bridge page</a>
+              <a class="btn ghost small" href="/comfy/ui" target="_blank" rel="noreferrer">Proxy official frontend</a>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Model folders</h2><span id="comfy-model-count" class="badge">0</span></div>
+            <div id="comfy-folders" class="list"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Output images</h2><span id="comfy-output-count" class="badge">0</span></div>
+          <p class="muted small">Served through <code>/comfy/view</code> from your ComfyUI output folder.</p>
+          <div id="comfy-outputs" class="card-grid"></div>
+        </div>
+      </section>
+
+      <!-- ------------------------------------------------------------ TRAIN -->
+      <section id="page-train" class="page">
+        <div class="notice">
+          <strong>Heads up:</strong> the sub‑1‑bit LittleBit recipe is research code. It needs a CUDA GPU, several hours, and the LittleBit repo is non‑commercial (CC BY‑NC 4.0). Training outputs are not auto‑installed as chat models.
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h2>Recipes</h2>
+            <div id="train-presets" class="list"></div>
+          </div>
+          <div class="card">
+            <h2>Job configuration</h2>
+            <form id="train-form">
+              <div id="train-fields" class="train-fields"></div>
+              <button type="submit" id="train-start" class="btn primary wide">Start training job</button>
+            </form>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Jobs</h2><span id="job-count" class="badge">0</span></div>
+            <div id="train-jobs" class="list"></div>
+          </div>
+          <div class="card log-card">
+            <div class="card-head"><h2>Training log</h2><span id="log-status" class="badge">idle</span></div>
+            <pre id="train-log" class="log">Select a job to stream its log.</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- --------------------------------------------------------------- API -->
+      <section id="page-api" class="page">
+        <div class="card">
+          <h2>Client API</h2>
+          <p class="muted">The same backend serves the web UI and an OpenAI‑compatible API. Point any client at <code>http://&lt;this-machine&gt;:<span class="port-label">8765</span>/v1</code>.</p>
+          <div class="form-row">
+            <input id="api-base" class="input grow" readonly value="http://127.0.0.1:8765/v1" />
+            <button id="copy-base" class="btn ghost">Copy base URL</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Method</th><th>Endpoint</th><th>Purpose</th></tr></thead>
+              <tbody>
+                <tr><td><span class="method get">GET</span></td><td><code>/api/health</code></td><td>Status, paths and engine availability</td></tr>
+                <tr><td><span class="method get">GET</span></td><td><code>/api/models</code></td><td>List local models</td></tr>
+                <tr><td><span class="method get">GET</span></td><td><code>/api/hardware</code></td><td>Android chip/GPU/NPU detection + sidecar status</td></tr>
+                <tr><td><span class="method get">GET</span></td><td><code>/api/strata</code></td><td>Strata CLI/server status and discovered models</td></tr>
+                <tr><td><span class="method post">POST</span></td><td><code>/api/strata/launch</code></td><td>Start Strata with a model path, preset or pack</td></tr>
+                <tr><td><span class="method post">POST</span></td><td><code>/api/strata/stop</code></td><td>Stop the running Strata launch</td></tr>
+                <tr><td><span class="method get">GET</span></td><td><code>/api/comfyui/status</code></td><td>ComfyUI server/folder status</td></tr>
+                <tr><td><span class="method get">GET</span></td><td><code>/comfy/api/models</code></td><td>ComfyUI-compatible model discovery</td></tr>
+                <tr><td><span class="method post">POST</span></td><td><code>/comfy/api/prompt</code></td><td>Queue a ComfyUI workflow (proxied)</td></tr>
+                <tr><td><span class="method ws">WS</span></td><td><code>/comfy/ws</code></td><td>ComfyUI execution/progress events (proxied)</td></tr>
+                <tr><td><span class="method post">POST</span></td><td><code>/api/models/download</code></td><td>Download a Hugging Face file</td></tr>
+                <tr><td><span class="method post">POST</span></td><td><code>/api/chat</code></td><td>Native chat with SSE streaming</td></tr>
+                <tr><td><span class="method get">GET</span></td><td><code>/v1/models</code></td><td>OpenAI-compatible model list</td></tr>
+                <tr><td><span class="method post">POST</span></td><td><code>/v1/chat/completions</code></td><td>OpenAI-compatible chat (stream or JSON)</td></tr>
+                <tr><td><span class="method get">GET</span></td><td><code>/docs</code></td><td>Interactive Swagger documentation</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Example requests</h2><button id="copy-curl" class="btn ghost small">Copy cURL</button></div>
+          <pre id="curl-example" class="code-block"></pre>
+        </div>
+      </section>
+
+      <!-- ---------------------------------------------------------- SETTINGS -->
+      <section id="page-settings" class="page">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Inference</h2>
+            <label class="field-label" for="set-engine">Engine</label>
+            <select id="set-engine" class="select">
+              <option value="auto">Auto (recommended)</option>
+              <option value="llama_cpp">llama.cpp · local GGUF</option>
+              <option value="ollama">Ollama / compatible HTTP host</option>
+              <option value="mlx">MLX · Apple Silicon</option>
+              <option value="android">Android native · GPU/NPU sidecar</option>
+              <option value="strata">Strata · native GPU engine</option>
+              <option value="comfyui">ComfyUI · workflows only (not chat)</option>
+              <option value="demo">Setup helper (no inference)</option>
+            </select>
+            <label class="field-label" for="set-ollama">Ollama host</label>
+            <input id="set-ollama" class="input" placeholder="http://127.0.0.1:11434" />
+            <label class="field-label" for="set-context">Context size</label>
+            <input id="set-context" class="input" type="number" min="512" max="131072" step="512" />
+            <label class="field-label" for="set-gpu">GPU layers (-1 = all)</label>
+            <input id="set-gpu" class="input" type="number" min="-1" max="999" />
+            <label class="field-label" for="set-repo">Training repo directory</label>
+            <input id="set-repo" class="input" placeholder="Leave empty for ~/.littlebit-launcher/training/LittleBit" />
+          </div>
+          <div class="card">
+            <h2>Server &amp; appearance</h2>
+            <label class="field-label" for="set-host">Bind host <span class="muted small">(restart required)</span></label>
+            <input id="set-host" class="input" />
+            <label class="field-label" for="set-port">Port <span class="muted small">(restart required)</span></label>
+            <input id="set-port" class="input" type="number" min="1024" max="65535" />
+            <label class="field-label" for="set-theme">Theme</label>
+            <select id="set-theme" class="select"><option value="dark">Dark</option><option value="light">Light</option></select>
+            <label class="field-label" for="set-maxtokens">Default max tokens</label>
+            <input id="set-maxtokens" class="input" type="number" min="64" max="32000" />
+            <label class="field-label" for="set-temperature">Default temperature</label>
+            <input id="set-temperature" class="input" type="number" min="0" max="2" step="0.1" />
+            <button id="save-settings" class="btn primary wide">Save settings</button>
+          </div>
+          <div class="card">
+            <h2>ComfyUI bridge</h2>
+            <p class="muted small">Downloads can go straight into a ComfyUI install. A running ComfyUI server executes workflows; the launcher serves the compatible API.</p>
+            <label class="check"><input id="set-comfy-enabled" type="checkbox" checked /> Enable ComfyUI bridge</label>
+            <label class="field-label" for="set-comfy-url">ComfyUI server URL</label>
+            <input id="set-comfy-url" class="input" placeholder="http://127.0.0.1:8188" />
+            <label class="field-label" for="set-comfy-home">ComfyUI install directory</label>
+            <input id="set-comfy-home" class="input" placeholder="Leave empty for ~/.littlebit-launcher/comfyui" />
+            <label class="field-label" for="set-comfy-models">Models directory override <span class="muted small">(optional)</span></label>
+            <input id="set-comfy-models" class="input" placeholder="/path/to/ComfyUI/models" />
+            <label class="field-label" for="set-comfy-key">API key <span class="muted small">(leave blank to keep)</span></label>
+            <input id="set-comfy-key" class="input" type="password" placeholder="Optional ComfyUI API key" />
+            <div class="form-row wrap">
+              <button id="comfy-probe-btn" class="btn ghost small">Test connection</button>
+              <a class="btn ghost small" href="/comfy/" target="_blank" rel="noreferrer">Open /comfy/</a>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Strata bridge</h2>
+            <p class="muted small">Downloaded <code>.strata</code> packs are data. A running Strata server does the inference; this launcher bridges chat to it.</p>
+            <label class="check"><input id="set-strata-enabled" type="checkbox" checked /> Enable Strata bridge</label>
+            <label class="field-label" for="set-strata-url">Server base URL</label>
+            <input id="set-strata-url" class="input" placeholder="http://127.0.0.1:8080/v1" />
+            <label class="field-label" for="set-strata-key">API key <span class="muted small">(leave blank to keep)</span></label>
+            <input id="set-strata-key" class="input" type="password" placeholder="Optional Strata API key" />
+            <label class="field-label" for="set-strata-cli">Strata CLI</label>
+            <input id="set-strata-cli" class="input" placeholder="strata" />
+            <div class="form-row wrap">
+              <button id="strata-status-btn" class="btn ghost small">Refresh status</button>
+              <button id="strata-stop-btn" class="btn danger small">Stop Strata</button>
+            </div>
+            <div id="strata-status" class="kv"></div>
+          </div>
+          <div class="card">
+            <h2>Android hardware bridge</h2>
+            <p class="muted small">The backend orchestrates a native sidecar that owns the Vulkan/NPU kernels.</p>
+            <label class="check"><input id="set-android-enabled" type="checkbox" checked /> Enable native sidecar</label>
+            <label class="field-label" for="set-android-runtime">Preferred runtime</label>
+            <select id="set-android-runtime" class="select">
+              <option value="auto">Auto (use what is available)</option>
+              <option value="llama_vulkan">llama.cpp · Vulkan GPU</option>
+              <option value="qnn">Qualcomm QNN / Hexagon NPU</option>
+              <option value="neuron">MediaTek NeuroPilot APU</option>
+              <option value="litert">Google LiteRT / TPU</option>
+              <option value="executorch">ExecuTorch delegate</option>
+            </select>
+            <label class="field-label" for="set-android-url">Sidecar base URL</label>
+            <input id="set-android-url" class="input" placeholder="http://127.0.0.1:8080/v1" />
+          </div>
+          <div class="card">
+            <h2>Detected Android hardware</h2>
+            <div id="android-hardware" class="kv"></div>
+          </div>
+          <div class="card span-2">
+            <h2>Storage paths</h2>
+            <div id="paths" class="kv"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/assets/app.js"></script>
+  <script>
+    if ("serviceWorker" in navigator && location.protocol !== "file:") {
+      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+    }
+  </script>
+</body>
+</html>

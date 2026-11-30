@@ -1,0 +1,26 @@
+services:
+  littlebit:
+    image: littleboy-ai:local
+    container_name: littleboy-ai
+    build:
+      context: .
+      args:
+        LITTLEBIT_SOURCE_STAMP: ${LITTLEBIT_SOURCE_STAMP:-0}
+    restart: unless-stopped
+    ports:
+      - "${LITTLEBIT_BIND:-127.0.0.1}:8765:8765"
+    volumes:
+      - littlebit-data:/data
+    environment:
+      LITTLEBIT_HOST: 0.0.0.0
+      LITTLEBIT_PORT: 8765
+      LITTLEBIT_ENGINE: ${LITTLEBIT_ENGINE:-auto}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 10s
+
+volumes:
+  littlebit-data:

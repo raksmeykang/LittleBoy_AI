@@ -1,0 +1,1041 @@
+/* LittleBoy AI — zero-build browser UI. */
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+const PAGE_META = {
+  chat: ["Chat", "Talk to a locally running model."],
+  models: ["Models", "Fetch, manage and select models from any Hugging Face repository."],
+  comfyui: ["ComfyUI", "Manage ComfyUI models and expose a ComfyUI-compatible API."],
+  train: ["Training", "Run distillation recipes and custom jobs."],
+  api: ["API", "Expose the same backend to clients on your network."],
+  settings: ["Settings", "Engines, server options and storage paths."],
+};
+
+const state = {
+  activePage: "chat",
+  health: null,
+  hardware: null,
+  strata: null,
+  comfy: null,
+  comfyFolders: [],
+  comfyOutputs: [],
+  settings: {},
+  models: [],
+  catalog: [],
+  downloads: [],
+  engines: {},
+  presets: [],
+  jobs: [],
+  currentPreset: null,
+  selectedJob: null,
+  chat: [],
+  busy: false,
+  controller: null,
+  logSource: null,
+};
+
+/* ---------------------------------------------------------------- utilities */
+
+async function api(path, options = {}) {
+  const init = { headers: { "Content-Type": "application/json" }, ...options };
+  if (init.body && typeof init.body !== "string") init.body = JSON.stringify(init.body);
+  const response = await fetch(path, init);
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const payload = await response.json();
+      detail = payload.detail || JSON.stringify(payload);
+    } catch (_) { /* keep status text */ }
+    throw new Error(detail);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+let toastTimer = null;
+function toast(message, kind = "") {
+  const el = $("#toast");
+  el.textContent = message;
+  el.className = `toast ${kind}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3600);
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[c]);
+}
+
+function formatContent(text) {
+  let safe = escapeHtml(text);
+  if ($("#hide-thinking").checked) {
+    safe = safe.replace(
+      /&lt;think&gt;([\s\S]*?)&lt;\/think&gt;/g,
+      (_, reasoning) => `<details><summary>reasoning</summary><pre>${reasoning.trim()}</pre></details>`
+    );
+  }
+  return safe;
+}
+
+function fmtBytes(bytes) {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / Math.pow(1024, i)).toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+
+function statusBadge(status) {
+  const colors = {
+    done: "var(--accent-2)", running: "var(--accent)", downloading: "var(--accent)",
+    failed: "var(--danger)", cancelled: "var(--warn)", stopped: "var(--warn)",
+    interrupted: "var(--warn)", queued: "var(--muted)",
+  };
+  return `<span class="badge" style="color:${colors[status] || "var(--muted)"}">${escapeHtml(status)}</span>`;
+}
+
+function makeButton(label, cls, onClick) {
+  const btn = document.createElement("button");
+  btn.className = `btn small ${cls}`;
+  btn.textContent = label;
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+/* ------------------------------------------------------------------ startup */
+
+document.addEventListener("DOMContentLoaded", () => {
+  bindNavigation();
+  bindChat();
+  bindModels();
+  bindTraining();
+  bindApi();
+  bindComfy();
+  bindSettings();
+  refreshAll();
+  setInterval(poll, 1600);
+});
+
+function bindNavigation() {
+  $$(".nav-item").forEach((item) => {
+    item.addEventListener("click", () => {
+      state.activePage = item.dataset.page;
+      $$(".nav-item").forEach((n) => n.classList.toggle("active", n === item));
+      $$(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${state.activePage}`));
+      const [title, subtitle] = PAGE_META[state.activePage];
+      $("#page-title").textContent = title;
+      $("#page-subtitle").textContent = subtitle;
+      if (state.activePage === "api") renderApi();
+      if (state.activePage === "comfyui") refreshComfy();
+      if (state.activePage === "settings") { fillSettings(); renderAndroidHardware(); renderStrataStatus(); }
+      poll();
+    });
+  });
+  $("#refresh-btn").addEventListener("click", refreshAll);
+}
+
+async function refreshAll() {
+  try {
+    const [health, settings, models, catalog, downloads, engines, trainData, hardware, strata, comfy, comfyFolders, comfyOutputs] = await Promise.all([
+      api("/api/health"), api("/api/settings"), api("/api/models"), api("/api/catalog"),
+      api("/api/downloads"), api("/api/engines"), api("/api/train/presets"), api("/api/hardware"), api("/api/strata"),
+      api("/api/comfyui/status"), api("/api/comfyui/folders"), api("/api/comfyui/outputs"),
+    ]);
+    state.health = health;
+    state.hardware = hardware;
+    state.strata = strata;
+    state.comfy = comfy;
+    state.comfyFolders = comfyFolders.folders || [];
+    state.comfyOutputs = comfyOutputs.images || [];
+    state.settings = settings;
+    state.models = models.models;
+    state.catalog = catalog.items;
+    state.downloads = downloads.jobs;
+    state.engines = engines;
+    state.presets = trainData.presets;
+    const jobs = await api("/api/train/jobs");
+    state.jobs = jobs.jobs;
+
+    document.documentElement.dataset.theme = settings.theme || "dark";
+    $("#status-dot").className = `dot online`;
+    $("#status-text").textContent = `${health.platform} · ${models.models.length} model(s)`;
+    $("#version-label").textContent = `v${health.version} · ${health.data_home}`;
+    $("#engine-select").value = settings.engine;
+    $("#chat-model").value = settings.default_model || "";
+    $("#chat-meta").textContent = currentModelName();
+
+    renderEngineStatus();
+    renderInstalled();
+    renderDownloads();
+    renderCatalog();
+    renderChatModelOptions();
+    renderPresets();
+    renderJobs();
+    fillSettings();
+    renderAndroidHardware();
+    renderStrataStatus();
+    renderComfy();
+    renderPaths();
+    renderApi();
+  } catch (err) {
+    $("#status-dot").className = "dot offline";
+    $("#status-text").textContent = "Backend unreachable";
+    toast(`Could not reach backend: ${err.message}`, "error");
+  }
+}
+
+async function poll() {
+  try {
+    const health = await api("/api/health");
+    $("#status-text").textContent = `${health.platform} · ${health.model_count ?? state.models.length} model(s)`;
+    if (state.activePage === "models") {
+      const [models, downloads] = await Promise.all([api("/api/models"), api("/api/downloads")]);
+      state.models = models.models;
+      state.downloads = downloads.jobs;
+      renderInstalled();
+      renderDownloads();
+      renderCatalog();
+      renderChatModelOptions();
+    } else if (state.activePage === "comfyui") {
+      await refreshComfy();
+    } else if (state.activePage === "train") {
+      const jobs = await api("/api/train/jobs");
+      state.jobs = jobs.jobs;
+      renderJobs();
+    }
+  } catch (_) {
+    $("#status-dot").className = "dot offline";
+  }
+}
+
+/* --------------------------------------------------------------------- chat */
+
+function currentModelName() {
+  const ref = state.settings.default_model;
+  if (ref && ref.startsWith("android:")) return `Android native · ${ref.slice(8)}`;
+  if (ref && ref.startsWith("strata:")) return `Strata · ${ref.slice(7)}`;
+  const model = state.models.find((m) => m.id === ref);
+  return model ? `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""}` : "No model selected (setup helper)";
+}
+
+function renderChatModelOptions() {
+  const select = $("#chat-model");
+  const previous = select.value;
+  select.innerHTML = `<option value="">Setup helper (no inference)</option>`;
+  state.models.forEach((model) => {
+    const option = document.createElement("option");
+    option.value = model.id;
+    option.textContent = `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""}`;
+    select.appendChild(option);
+  });
+  (state.hardware?.sidecar?.models || []).forEach((name) => {
+    const option = document.createElement("option");
+    option.value = `android:${name}`;
+    option.textContent = `Android · ${name}`;
+    select.appendChild(option);
+  });
+  (state.strata?.models || []).forEach((name) => {
+    const option = document.createElement("option");
+    option.value = `strata:${name}`;
+    option.textContent = `Strata · ${name}`;
+    select.appendChild(option);
+  });
+  const ref = state.settings.default_model;
+  const valid = state.models.some((m) => m.id === ref)
+    || (state.hardware?.sidecar?.models || []).some((n) => `android:${n}` === ref)
+    || (state.strata?.models || []).some((n) => `strata:${n}` === ref);
+  select.value = valid ? state.settings.default_model : (previous || "");
+  $("#chat-meta").textContent = currentModelName();
+}
+
+function renderEngineStatus() {
+  const engines = state.engines.engines || {};
+  $("#engine-select").innerHTML = "";
+  const names = ["auto", ...Object.keys(engines)];
+  names.forEach((name) => {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name === "auto" ? "Auto" : (engines[name]?.label || name);
+    $("#engine-select").appendChild(option);
+  });
+  $("#engine-select").value = state.settings.engine;
+
+  $("#engine-status-card").innerHTML = `
+    <h3>Engine status</h3>
+    <ul>${names.filter((n) => n !== "auto").map((name) => {
+      const info = engines[name] || {};
+      return `<li><span>${escapeHtml(info.label || name)}</span>
+        <span class="${info.available ? "ok" : "no"}">${info.available ? "ready" : "missing"}</span></li>`;
+    }).join("")}</ul>
+    <p class="muted small">${escapeHtml(state.engines.note || "")}</p>`;
+}
+
+function bindChat() {
+  $("#max-tokens").addEventListener("input", (e) => ($("#max-tokens-value").textContent = e.target.value));
+  $("#temperature").addEventListener("input", (e) => ($("#temperature-value").textContent = e.target.value));
+  $("#top-p").addEventListener("input", (e) => ($("#top-p-value").textContent = e.target.value));
+  $("#hide-thinking").addEventListener("change", rerenderChat);
+  $("#clear-chat").addEventListener("click", () => {
+    state.chat = [];
+    $("#chat-log").innerHTML = "";
+  });
+  $("#chat-model").addEventListener("change", async (e) => {
+    const value = e.target.value;
+    try {
+      if (value.startsWith("android:") || value.startsWith("strata:")) {
+        const engine = value.split(":", 1)[0];
+        await api("/api/settings", { method: "PATCH", body: { default_model: value, engine } });
+        state.settings.default_model = value;
+        state.settings.engine = engine;
+        $("#engine-select").value = engine;
+      } else {
+        await api(`/api/models/${value}/select`, { method: "POST" });
+        state.settings.default_model = value;
+      }
+      $("#chat-meta").textContent = currentModelName();
+      toast("Default model updated", "ok");
+    } catch (err) { toast(err.message, "error"); }
+  });
+  $("#engine-select").addEventListener("change", async (e) => {
+    try {
+      await api("/api/settings", { method: "PATCH", body: { engine: e.target.value } });
+      state.settings.engine = e.target.value;
+      await refreshEngines();
+      toast("Engine preference saved", "ok");
+    } catch (err) { toast(err.message, "error"); }
+  });
+  $("#chat-form").addEventListener("submit", (e) => { e.preventDefault(); sendChat(); });
+  $("#stop-btn").addEventListener("click", () => state.controller?.abort());
+  $("#chat-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); }
+  });
+}
+
+async function refreshEngines() {
+  state.engines = await api("/api/engines");
+  renderEngineStatus();
+}
+
+function addMessage(role, text = "") {
+  const log = $("#chat-log");
+  const empty = log.querySelector(".empty-state");
+  if (empty) empty.remove();
+  const div = document.createElement("div");
+  div.className = `message ${role}`;
+  const label = document.createElement("span");
+  label.className = "role";
+  label.textContent = role === "user" ? "You" : role === "error" ? "Error" : "Assistant";
+  const body = document.createElement("span");
+  body.className = "body";
+  body.textContent = text;
+  div.append(label, body);
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return { div, body };
+}
+
+function rerenderChat() {
+  const bodies = $$("#chat-log .message.assistant .body");
+  state.chat.filter((m) => m.role === "assistant").forEach((msg, i) => {
+    if (bodies[i]) bodies[i].innerHTML = formatContent(msg.content);
+  });
+}
+
+async function parseSSE(response, onData) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let split;
+    while ((split = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+      const data = block.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
+      if (data) onData(data);
+    }
+  }
+}
+
+async function sendChat() {
+  if (state.busy) return;
+  const input = $("#chat-input");
+  const text = input.value.trim();
+  if (!text) return;
+
+  const system = $("#system-prompt").value.trim();
+  const messages = [];
+  if (system) messages.push({ role: "system", content: system });
+  messages.push(...state.chat, { role: "user", content: text });
+  state.chat.push({ role: "user", content: text });
+  addMessage("user", text);
+  input.value = "";
+  state.busy = true;
+  $("#send-btn").disabled = true;
+  $("#stop-btn").classList.remove("hidden");
+  const assistant = addMessage("assistant", "…");
+
+  state.controller = new AbortController();
+  let full = "";
+  try {
+    const response = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: state.controller.signal,
+      body: JSON.stringify({
+        model: state.settings.default_model || undefined,
+        messages,
+        stream: true,
+        max_tokens: Number($("#max-tokens").value),
+        temperature: Number($("#temperature").value),
+        top_p: Number($("#top-p").value),
+      }),
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.detail || `HTTP ${response.status}`);
+    }
+    let started = false;
+    await parseSSE(response, (raw) => {
+      if (raw === "[DONE]") return;
+      const data = JSON.parse(raw);
+      if (data.error) throw new Error(data.error);
+      const delta = data.choices?.[0]?.delta?.content || "";
+      if (!delta) return;
+      if (!started) { assistant.body.textContent = ""; started = true; }
+      full += delta;
+      assistant.body.textContent = full;
+      $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
+    });
+    assistant.body.innerHTML = formatContent(full);
+    state.chat.push({ role: "assistant", content: full });
+  } catch (err) {
+    if (err.name === "AbortError") {
+      assistant.body.textContent = (full || "") + "\n[stopped]";
+      state.chat.push({ role: "assistant", content: full });
+    } else {
+      assistant.div.className = "message error";
+      assistant.body.textContent = err.message;
+    }
+    toast(err.message, "error");
+  } finally {
+    state.busy = false;
+    state.controller = null;
+    $("#send-btn").disabled = false;
+    $("#stop-btn").classList.add("hidden");
+  }
+}
+
+/* ------------------------------------------------------------------- models */
+
+function bindModels() {
+  $("#hf-search-btn").addEventListener("click", searchHuggingFace);
+  $("#hf-files-btn").addEventListener("click", listHuggingFaceFiles);
+  $("#hf-download-btn").addEventListener("click", downloadCustom);
+  $("#import-btn").addEventListener("click", importLocal);
+}
+
+function renderInstalled() {
+  const list = $("#installed-list");
+  $("#installed-count").textContent = state.models.length;
+  if (!state.models.length) {
+    list.innerHTML = `<p class="muted small">No models yet. Download one from the catalog below or import a local GGUF file.</p>`;
+    return;
+  }
+  list.innerHTML = "";
+  state.models.forEach((model) => {
+    const row = document.createElement("div");
+    row.className = `row${model.id === state.settings.default_model ? " selected" : ""}`;
+    const main = document.createElement("div");
+    main.className = "row-main";
+    main.innerHTML = `<div class="row-title">${escapeHtml(model.name)}</div>
+      <div class="row-sub">${escapeHtml(model.fmt)} · ${model.size_gb || 0} GB · ${escapeHtml(model.repo_id || model.source)} ${model.exists ? "" : "· FILE MISSING"}</div>`;
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    actions.appendChild(makeButton(model.id === state.settings.default_model ? "Active" : "Select", "ghost", async () => {
+      try {
+        await api(`/api/models/${model.id}/select`, { method: "POST" });
+        if (model.fmt === "strata") {
+          await api("/api/settings", { method: "PATCH", body: { engine: "strata" } });
+          state.settings.engine = "strata";
+        }
+        state.settings.default_model = model.id;
+        renderInstalled(); renderChatModelOptions(); toast("Default model updated", "ok");
+      } catch (err) { toast(err.message, "error"); }
+    }));
+    if (["strata", "gguf"].includes(model.fmt)) {
+      actions.appendChild(makeButton("Launch in Strata", "ghost", async () => {
+        try {
+          const result = await api("/api/strata/launch", {
+            method: "POST",
+            body: { model_path: model.path, label: model.id },
+          });
+          toast(`Strata launch started (PID ${result.pid}). Refresh the Strata panel when ready.`, "ok");
+          refreshAll();
+        } catch (err) { toast(err.message, "error"); }
+      }));
+    }
+    actions.appendChild(makeButton("Edit", "ghost", async () => {
+      const name = prompt("Display name", model.name);
+      if (name === null) return;
+      const ollamaName = prompt("Ollama / Strata / API model name", model.ollama_name || "");
+      if (ollamaName === null) return;
+      try {
+        await api(`/api/models/${model.id}`, { method: "PATCH", body: { name, ollama_name: ollamaName } });
+        refreshAll();
+      } catch (err) { toast(err.message, "error"); }
+    }));
+    actions.appendChild(makeButton("Delete", "danger", async () => {
+      if (!confirm(`Remove ${model.name} from the library?`)) return;
+      try {
+        await api(`/api/models/${model.id}${model.managed ? "?remove_file=true" : "?remove_file=false"}`, { method: "DELETE" });
+        if (state.settings.default_model === model.id) state.settings.default_model = "";
+        refreshAll();
+      } catch (err) { toast(err.message, "error"); }
+    }));
+    row.append(main, actions);
+    list.appendChild(row);
+  });
+}
+
+function renderDownloads() {
+  const list = $("#download-list");
+  const active = state.downloads.filter((j) => ["queued", "downloading"].includes(j.status));
+  $("#download-count").textContent = active.length;
+  if (!state.downloads.length) {
+    list.innerHTML = `<p class="muted small">No downloads yet.</p>`;
+    return;
+  }
+  list.innerHTML = "";
+  state.downloads.slice(0, 12).forEach((job) => {
+    const row = document.createElement("div");
+    row.className = "row";
+    const main = document.createElement("div");
+    main.className = "row-main";
+    const detail = job.error || job.message || "";
+    main.innerHTML = `<div class="row-title">${escapeHtml(job.name || job.filename)} ${statusBadge(job.status)}</div>
+      <div class="row-sub">${escapeHtml(detail)} · ${fmtBytes(job.bytes)} / ${fmtBytes(job.total)}${job.speed ? ` · ${job.speed} MB/s` : ""}</div>
+      <div class="progress"><span style="width:${job.percent || 0}%"></span></div>`;
+    const actions = document.createElement("div");
+    if (["queued", "downloading"].includes(job.status)) {
+      actions.appendChild(makeButton("Cancel", "danger", async () => {
+        try { await api(`/api/downloads/${job.id}/cancel`, { method: "POST" }); poll(); }
+        catch (err) { toast(err.message, "error"); }
+      }));
+    }
+    row.append(main, actions);
+    list.appendChild(row);
+  });
+}
+
+function renderCatalog() {
+  const grid = $("#catalog-grid");
+  grid.innerHTML = "";
+  state.catalog.forEach((item) => {
+    const card = document.createElement("div");
+    card.className = "model-card";
+    card.innerHTML = `
+      <h3>${escapeHtml(item.name)}</h3>
+      <p>${escapeHtml(item.description)}</p>
+      <div class="tag-row">
+        <span class="tag hi">${escapeHtml(item.bits)} bpw</span>
+        <span class="tag">${escapeHtml(item.fmt)}</span>
+        <span class="tag">~${item.size_gb} GB</span>
+        ${item.tags.slice(0, 2).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join("")}
+      </div>`;
+    const button = makeButton(item.installed ? "Installed" : "Download", item.installed ? "ghost" : "primary", async () => {
+      if (item.installed) { toast("Already installed", "ok"); return; }
+      try {
+        if (item.fmt === "mlx" || item.fmt === "safetensors") {
+          await api("/api/models/download", {
+            method: "POST",
+            body: { repo_id: item.repo_id, filename: "README.md", name: item.name, format: item.fmt, engine: item.engine },
+          });
+          toast("Repository queued — README downloaded as a placeholder. Use custom download for full weights.", "ok");
+        } else {
+          const body = {
+            repo_id: item.repo_id, filename: item.filename, name: item.name,
+            format: item.fmt, engine: item.engine,
+          };
+          if (item.fmt === "comfyui" && item.comfy_folder) body.comfy_folder = item.comfy_folder;
+          await api("/api/models/download", { method: "POST", body });
+          toast(item.fmt === "strata"
+            ? "Strata pack download started. Launch it with Strata, then pick the server model in Chat."
+            : item.fmt === "comfyui"
+              ? `Downloading into ComfyUI/models/${item.comfy_folder || "?"} — refresh the ComfyUI tab when done.`
+              : "Download started", "ok");
+        }
+        poll();
+      } catch (err) { toast(err.message, "error"); }
+    });
+    if (item.installed) button.disabled = true;
+    grid.appendChild(card);
+    card.appendChild(button);
+  });
+}
+
+async function searchHuggingFace() {
+  const query = $("#hf-query").value.trim();
+  if (!query) { toast("Enter a search term", "error"); return; }
+  try {
+    const data = await api(`/api/hf/search?q=${encodeURIComponent(query)}`);
+    const results = $("#hf-results");
+    results.innerHTML = "";
+    data.models.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "hf-result";
+      row.innerHTML = `<span class="grow">${escapeHtml(item.id)}</span>
+        <span class="muted">↓ ${item.downloads}</span>`;
+      row.appendChild(makeButton("Use", "small ghost", () => {
+        $("#hf-repo").value = item.id;
+        listHuggingFaceFiles();
+      }));
+      results.appendChild(row);
+    });
+    if (!data.models.length) results.innerHTML = `<p class="muted small">No results.</p>`;
+  } catch (err) { toast(err.message, "error"); }
+}
+
+async function listHuggingFaceFiles() {
+  const repo = $("#hf-repo").value.trim();
+  if (!repo) { toast("Enter a repository id", "error"); return; }
+  try {
+    const data = await api(`/api/hf/files?repo_id=${encodeURIComponent(repo)}`);
+    const select = $("#hf-filename");
+    select.innerHTML = `<option value="">Choose a file…</option>`;
+    const box = $("#hf-files");
+    box.innerHTML = "";
+    data.files.forEach((file) => {
+      const option = document.createElement("option");
+      option.value = file.name; option.textContent = file.name;
+      select.appendChild(option);
+      const row = document.createElement("div");
+      row.className = "hf-result";
+      row.innerHTML = `<span class="grow">${escapeHtml(file.name)}</span>`;
+      row.appendChild(makeButton("Choose", "small ghost", () => { select.value = file.name; }));
+      box.appendChild(row);
+    });
+    if (!data.files.length) box.innerHTML = `<p class="muted small">No downloadable files found.</p>`;
+  } catch (err) { toast(err.message, "error"); }
+}
+
+async function downloadCustom() {
+  const repo = $("#hf-repo").value.trim();
+  const filename = $("#hf-filename").value.trim();
+  if (!repo || !filename) { toast("Pick a repository and a file", "error"); return; }
+  const format = $("#hf-format").value || undefined;
+  const comfyFolder = $("#hf-comfy-folder").value || undefined;
+  try {
+    await api("/api/models/download", {
+      method: "POST",
+      body: {
+        repo_id: repo,
+        filename,
+        name: $("#hf-name").value.trim() || filename.replace(/\.(gguf|safetensors|bin|ckpt|pt|pth|strata)$/i, ""),
+        format,
+        engine: format === "comfyui" ? "comfyui" : undefined,
+        comfy_folder: comfyFolder,
+      },
+    });
+    toast(comfyFolder
+      ? `Downloading into ComfyUI/models/${comfyFolder}`
+      : "Download started — see Active downloads", "ok");
+    poll();
+  } catch (err) { toast(err.message, "error"); }
+}
+
+async function importLocal() {
+  const path = $("#import-path").value.trim();
+  if (!path) { toast("Enter a local file path", "error"); return; }
+  const comfyFolder = $("#import-comfy-folder").value || undefined;
+  try {
+    await api("/api/models/import", {
+      method: "POST",
+      body: {
+        path,
+        name: $("#import-name").value.trim() || undefined,
+        comfy_folder: comfyFolder,
+        format: comfyFolder ? "comfyui" : undefined,
+        engine: comfyFolder ? "comfyui" : undefined,
+      },
+    });
+    toast(comfyFolder ? `Copied into ComfyUI/models/${comfyFolder}` : "Model imported", "ok");
+    $("#import-path").value = "";
+    refreshAll();
+  } catch (err) { toast(err.message, "error"); }
+}
+
+/* ------------------------------------------------------------------ training */
+
+function bindTraining() {
+  $("#train-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.currentPreset) { toast("Choose a recipe", "error"); return; }
+    const config = {};
+    $$("#train-fields [data-key]").forEach((input) => { config[input.dataset.key] = input.value; });
+    try {
+      const data = await api("/api/train/jobs", {
+        method: "POST",
+        body: { preset: state.currentPreset.id, config, name: `${state.currentPreset.id} · ${new Date().toLocaleTimeString()}` },
+      });
+      state.jobs = (await api("/api/train/jobs")).jobs;
+      renderJobs();
+      selectJob(data.job.id);
+      toast("Training job started", "ok");
+    } catch (err) { toast(err.message, "error"); }
+  });
+}
+
+function renderPresets() {
+  const box = $("#train-presets");
+  box.innerHTML = "";
+  state.presets.forEach((preset) => {
+    const row = document.createElement("div");
+    row.className = `row${state.currentPreset?.id === preset.id ? " selected" : ""}`;
+    row.style.cursor = "pointer";
+    row.innerHTML = `<div class="row-main"><div class="row-title">${escapeHtml(preset.title)}</div>
+      <div class="row-sub">${escapeHtml(preset.description)}</div></div>`;
+    row.addEventListener("click", () => {
+      state.currentPreset = preset;
+      renderPresets();
+      renderTrainFields();
+    });
+    box.appendChild(row);
+  });
+  if (!state.currentPreset && state.presets.length) {
+    state.currentPreset = state.presets[0];
+    renderPresets();
+    renderTrainFields();
+  }
+}
+
+function renderTrainFields() {
+  const box = $("#train-fields");
+  box.innerHTML = "";
+  (state.currentPreset?.fields || []).forEach((field) => {
+    const label = document.createElement("label");
+    label.className = "field-label";
+    label.textContent = field.label;
+    const input = document.createElement("input");
+    input.className = "input";
+    input.dataset.key = field.key;
+    input.value = field.default || "";
+    if (["command", "cwd"].includes(field.key)) input.placeholder = field.key === "cwd" ? "Leave empty for default" : "python -V";
+    box.append(label, input);
+  });
+}
+
+function renderJobs() {
+  const list = $("#train-jobs");
+  $("#job-count").textContent = state.jobs.length;
+  if (!state.jobs.length) {
+    list.innerHTML = `<p class="muted small">No jobs yet. Choose a recipe and start one.</p>`;
+    return;
+  }
+  list.innerHTML = "";
+  state.jobs.forEach((job) => {
+    const row = document.createElement("div");
+    row.className = `row${state.selectedJob === job.id ? " selected" : ""}`;
+    const main = document.createElement("div");
+    main.className = "row-main";
+    const exit = job.exit_code === null ? "" : ` · exit ${job.exit_code}`;
+    main.innerHTML = `<div class="row-title">${escapeHtml(job.name)} ${statusBadge(job.status)}</div>
+      <div class="row-sub">${escapeHtml(job.preset)} · ${escapeHtml(job.command)}${exit}</div>`;
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    actions.appendChild(makeButton("Log", "ghost", () => selectJob(job.id)));
+    if (["queued", "running"].includes(job.status)) {
+      actions.appendChild(makeButton("Stop", "danger", async () => {
+        try { await api(`/api/train/jobs/${job.id}/stop`, { method: "POST" }); poll(); }
+        catch (err) { toast(err.message, "error"); }
+      }));
+    }
+    actions.appendChild(makeButton("✕", "ghost", async () => {
+      if (!confirm("Delete this job and its log?")) return;
+      try { await api(`/api/train/jobs/${job.id}`, { method: "DELETE" }); refreshAll(); }
+      catch (err) { toast(err.message, "error"); }
+    }));
+    row.append(main, actions);
+    list.appendChild(row);
+  });
+}
+
+function selectJob(jobId) {
+  state.selectedJob = jobId;
+  if (state.logSource) state.logSource.close();
+  const log = $("#train-log");
+  log.textContent = "Connecting to log stream…\n";
+  $("#log-status").textContent = "streaming";
+  renderJobs();
+  state.logSource = new EventSource(`/api/train/jobs/${jobId}/stream`);
+  state.logSource.onmessage = (event) => {
+    let data;
+    try { data = JSON.parse(event.data); } catch (_) { return; }
+    if (data.line !== undefined) {
+      const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+      log.textContent += data.line + "\n";
+      if (atBottom) log.scrollTop = log.scrollHeight;
+    }
+    if (data.event === "finished") {
+      $("#log-status").textContent = data.status;
+      state.logSource.close();
+      state.logSource = null;
+      poll();
+    }
+    if (data.error) { log.textContent += `Error: ${data.error}\n`; state.logSource.close(); }
+  };
+  state.logSource.onerror = () => {
+    $("#log-status").textContent = "disconnected";
+  };
+}
+
+/* ----------------------------------------------------------------------- API */
+
+function renderApi() {
+  const base = `${window.location.origin}/v1`;
+  $("#api-base").value = base;
+  $$(".port-label").forEach((el) => { el.textContent = window.location.port || "80"; });
+  const ref = state.settings.default_model || "";
+  const model = state.models.find((m) => m.id === ref);
+  const modelName = ref.startsWith("strata:") || ref.startsWith("android:")
+    ? ref
+    : (model ? model.ollama_name || model.id : "default");
+  $("#curl-example").textContent =
+`curl ${base}/chat/completions \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "${modelName}",
+    "messages": [{"role": "user", "content": "Hello from LittleBoy AI"}],
+    "stream": false
+  }'
+
+# Python (openai package)
+from openai import OpenAI
+client = OpenAI(base_url="${base}", api_key="not-needed")
+response = client.chat.completions.create(
+    model="${modelName}",
+    messages=[{"role": "user", "content": "Hello"}],
+)`;
+}
+
+function bindApi() {
+  $("#copy-base").addEventListener("click", async () => {
+    await navigator.clipboard.writeText($("#api-base").value);
+    toast("Base URL copied", "ok");
+  });
+  $("#copy-curl").addEventListener("click", async () => {
+    await navigator.clipboard.writeText($("#curl-example").textContent);
+    toast("Example copied", "ok");
+  });
+}
+
+/* ------------------------------------------------------------------ settings */
+
+function bindSettings() {
+  $("#save-settings").addEventListener("click", async () => {
+    const payload = {
+      engine: $("#set-engine").value,
+      ollama_host: $("#set-ollama").value.trim(),
+      context_size: Number($("#set-context").value),
+      gpu_layers: Number($("#set-gpu").value),
+      littlebit_repo_dir: $("#set-repo").value.trim(),
+      host: $("#set-host").value.trim(),
+      port: Number($("#set-port").value),
+      theme: $("#set-theme").value,
+      max_tokens: Number($("#set-maxtokens").value),
+      temperature: Number($("#set-temperature").value),
+      android_sidecar_enabled: $("#set-android-enabled").checked,
+      android_runtime: $("#set-android-runtime").value,
+      android_sidecar_url: $("#set-android-url").value.trim(),
+      strata_enabled: $("#set-strata-enabled").checked,
+      strata_url: $("#set-strata-url").value.trim(),
+      strata_cli: $("#set-strata-cli").value.trim(),
+      comfyui_enabled: $("#set-comfy-enabled").checked,
+      comfyui_url: $("#set-comfy-url").value.trim(),
+      comfyui_home: $("#set-comfy-home").value.trim(),
+      comfyui_models_dir: $("#set-comfy-models").value.trim(),
+    };
+    const strataKey = $("#set-strata-key").value.trim();
+    if (strataKey) payload.strata_api_key = strataKey;
+    const comfyKey = $("#set-comfy-key").value.trim();
+    if (comfyKey) payload.comfyui_api_key = comfyKey;
+    try {
+      await api("/api/settings", { method: "PATCH", body: payload });
+      state.settings = await api("/api/settings");
+      document.documentElement.dataset.theme = state.settings.theme;
+      $("#engine-select").value = state.settings.engine;
+      toast("Settings saved (host/port changes need a restart)", "ok");
+    } catch (err) { toast(err.message, "error"); }
+  });
+  $("#strata-status-btn").addEventListener("click", async () => {
+    try {
+      state.strata = await api("/api/strata");
+      renderStrataStatus();
+      toast("Strata status refreshed", "ok");
+    } catch (err) { toast(err.message, "error"); }
+  });
+  $("#strata-stop-btn").addEventListener("click", async () => {
+    try {
+      const result = await api("/api/strata/stop", { method: "POST" });
+      toast(result.ok ? "Strata stop command sent" : (result.error || "Stop command failed"), result.ok ? "ok" : "error");
+      state.strata = await api("/api/strata");
+      renderStrataStatus();
+    } catch (err) { toast(err.message, "error"); }
+  });
+}
+
+function fillSettings() {
+  const s = state.settings;
+  if (!s || !Object.keys(s).length) return;
+  $("#set-engine").value = s.engine || "auto";
+  $("#set-ollama").value = s.ollama_host || "";
+  $("#set-context").value = s.context_size ?? 4096;
+  $("#set-gpu").value = s.gpu_layers ?? -1;
+  $("#set-repo").value = s.littlebit_repo_dir || "";
+  $("#set-host").value = s.host || "127.0.0.1";
+  $("#set-port").value = s.port || 8765;
+  $("#set-theme").value = s.theme || "dark";
+  $("#set-maxtokens").value = s.max_tokens || 1024;
+  $("#set-android-enabled").checked = s.android_sidecar_enabled !== false;
+  $("#set-android-runtime").value = s.android_runtime || "auto";
+  $("#set-android-url").value = s.android_sidecar_url || "http://127.0.0.1:8080/v1";
+  $("#set-strata-enabled").checked = s.strata_enabled !== false;
+  $("#set-strata-url").value = s.strata_url || "http://127.0.0.1:8080/v1";
+  $("#set-strata-key").value = "";
+  $("#set-strata-key").placeholder = s.strata_api_key ? "API key set (leave blank to keep)" : "Optional Strata API key";
+  $("#set-strata-cli").value = s.strata_cli || "strata";
+  $("#set-comfy-enabled").checked = s.comfyui_enabled !== false;
+  $("#set-comfy-url").value = s.comfyui_url || "http://127.0.0.1:8188";
+  $("#set-comfy-home").value = s.comfyui_home || "";
+  $("#set-comfy-models").value = s.comfyui_models_dir || "";
+  $("#set-comfy-key").value = "";
+  $("#set-comfy-key").placeholder = s.comfyui_api_key ? "API key set (leave blank to keep)" : "Optional ComfyUI API key";
+  $("#set-temperature").value = s.temperature ?? 0.7;
+  $("#max-tokens").value = s.max_tokens || 1024;
+  $("#max-tokens-value").textContent = $("#max-tokens").value;
+  $("#temperature").value = s.temperature ?? 0.7;
+  $("#temperature-value").textContent = $("#temperature").value;
+}
+
+function renderAndroidHardware() {
+  const h = state.hardware;
+  if (!h) return;
+  const sidecar = h.sidecar || {};
+  const rows = [
+    ["Device", `${h.brand || ""} ${h.model || ""}`.trim() || "unknown"],
+    ["Board", h.board || h.hardware || "unknown"],
+    ["Android", h.android_version ? `${h.android_version} (SDK ${h.sdk || "?"})` : "not detected"],
+    ["CPU", h.cpu_hardware || h.cpu_abi || "unknown"],
+    ["GPU", `${h.gpu.name}${h.gpu.vulkan ? " · Vulkan" : ""}`],
+    ["NPU", h.npu.name],
+    ["Sidecar", `${(sidecar.models || []).length} model(s) · ${sidecar.url || ""}`],
+    ["Binary", sidecar.binary || "not set"],
+  ];
+  const runtimeRows = Object.entries(h.runtimes || {}).map(([name, info]) => [
+    name,
+    `${info.available ? "available" : "not detected"} · ${info.detail || ""}`,
+  ]);
+  const all = rows.concat(runtimeRows);
+  $("#android-hardware").innerHTML = all.map(([k, v]) =>
+    `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div>`).join("")
+    + `<div class="k muted">Note</div><div class="v muted small">${(h.notes || []).map(escapeHtml).join("<br>")}</div>`;
+}
+
+function renderStrataStatus() {
+  const s = state.strata;
+  if (!s) return;
+  const status = s.status || {};
+  const detail = status.error || status.output || (status.data ? JSON.stringify(status.data) : "");
+  const rows = [
+    ["CLI", status.installed ? (status.cli || "strata") : "not installed"],
+    ["Server", `${s.url} · port ${s.port}`],
+    ["API key", s.api_key_set ? "configured" : "none (local access)"],
+    ["Models", (s.models || []).join(", ") || "none"],
+    ["Launch", status.ok ? "running" : "not running"],
+  ];
+  if (detail) rows.push(["Detail", detail]);
+  $("#strata-status").innerHTML = rows.map(([k, v]) =>
+    `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div>`).join("")
+    + `<div class="k muted">Notes</div><div class="v muted small">${(s.notes || []).map(escapeHtml).join("<br>")}</div>`;
+}
+
+async function refreshComfy() {
+  try {
+    const [status, folders, outputs] = await Promise.all([
+      api("/api/comfyui/status"), api("/api/comfyui/folders"), api("/api/comfyui/outputs"),
+    ]);
+    state.comfy = status;
+    state.comfyFolders = folders.folders || [];
+    state.comfyOutputs = outputs.images || [];
+    renderComfy();
+  } catch (err) { toast(`ComfyUI bridge unreachable: ${err.message}`, "error"); }
+}
+
+function renderComfy() {
+  if (!state.comfy) return;
+  const s = state.comfy;
+  $("#comfy-badge").textContent = s.reachable ? "running" : "fallback";
+  $("#comfy-status").innerHTML = [
+    ["Server", s.url || ""],
+    ["Reachable", s.reachable ? "yes" : "no — model endpoints still work"],
+    ["ComfyUI home", s.home || ""],
+    ["Models dir", s.models_dir || ""],
+    ["Managed models", s.total_models ?? 0],
+    ["API key", s.api_key_set ? "configured" : "none"],
+    ["Detail", s.detail || ""],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div>`).join("");
+
+  $("#comfy-model-count").textContent = s.total_models ?? 0;
+  const folders = state.comfyFolders.filter((f) => !["configs", "custom_nodes"].includes(f.name));
+  const folderList = $("#comfy-folders");
+  if (!folders.length) {
+    folderList.innerHTML = `<p class="muted small">No ComfyUI folders found yet.</p>`;
+  } else {
+    folderList.innerHTML = folders.map((f) => {
+      const files = (f.files || []).slice(0, 6).map((name) => escapeHtml(name)).join("<br>");
+      const more = (f.files || []).length > 6 ? `<br><span class="muted">+${f.files.length - 6} more</span>` : "";
+      return `<div class="row"><div class="row-main">
+        <div class="row-title">${escapeHtml(f.name)}</div>
+        <div class="row-sub">${escapeHtml(f.path)}</div>
+        <div class="muted small">${files || "empty"}${more}</div>
+      </div><span class="badge">${f.count || 0}</span></div>`;
+    }).join("");
+  }
+
+  const images = state.comfyOutputs;
+  $("#comfy-output-count").textContent = images.length;
+  $("#comfy-outputs").innerHTML = images.length
+    ? images.map((img) => {
+        const params = new URLSearchParams({ filename: img.name, subfolder: img.subfolder || "", type: img.type || "output" });
+        return `<div class="model-card"><a href="/comfy/view?${params}" target="_blank" rel="noreferrer">
+          <img src="/comfy/view?${params}" alt="${escapeHtml(img.name)}" style="width:100%;border-radius:8px" />
+          <div class="small muted">${escapeHtml(img.name)}</div></a></div>`;
+      }).join("")
+    : `<p class="muted small">No output images found.</p>`;
+}
+
+function bindComfy() {
+  $("#comfy-refresh").addEventListener("click", refreshComfy);
+  $("#comfy-probe-btn").addEventListener("click", async () => {
+    try {
+      const result = await api("/api/comfyui/probe", { method: "POST" });
+      toast(result.detail, result.reachable ? "ok" : "error");
+      await refreshComfy();
+    } catch (err) { toast(err.message, "error"); }
+  });
+}
+
+function renderPaths() {
+  if (!state.health) return;
+  const paths = {
+    "Data home": state.health.data_home,
+    "Models": state.health.models_dir,
+    "Training": state.health.training_dir,
+    "Platform": `${state.health.platform} ${state.health.machine} · Python ${state.health.python}`,
+  };
+  $("#paths").innerHTML = Object.entries(paths).map(([k, v]) =>
+    `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div>`).join("");
+}

@@ -1,0 +1,15 @@
+[package]
+name = "littleboy-ai-launcher"
+version = "0.1.0"
+edition = "2021"
+description = "Native Linux launcher for LittleBoy AI: Kiri/Docker container + frameless PWA window"
+
+[[bin]]
+name = "littleboy-ai"
+path = "src/main.rs"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

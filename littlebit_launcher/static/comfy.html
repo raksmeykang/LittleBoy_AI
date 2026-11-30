@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LittleBoy AI · ComfyUI API bridge</title>
+  <link rel="icon" href="/favicon.svg" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+  <style>
+    body { margin: 0; }
+    .comfy-shell { max-width: 1100px; margin: 0 auto; padding: 28px 20px 60px; }
+    .comfy-shell h1 { margin-bottom: 4px; }
+    .comfy-shell .lead { margin-top: 0; }
+    .comfy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .file-list { max-height: 260px; overflow: auto; font-size: 12px; line-height: 1.7; }
+    .file-list div { border-bottom: 1px solid var(--border); padding: 2px 0; }
+    .output-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+    .output-grid img { width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+    pre.code-block { white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div class="comfy-shell">
+    <h1>ComfyUI API bridge</h1>
+    <p class="lead muted">Model discovery is served by LittleBoy AI. Workflow execution and progress proxy to a running ComfyUI server when available.</p>
+
+    <div class="card">
+      <div class="card-head"><h2>Bridge status</h2><span id="comfy-badge" class="badge">checking…</span></div>
+      <div id="comfy-status" class="kv"></div>
+      <div class="form-row wrap">
+        <button id="comfy-refresh" class="btn ghost small">Refresh</button>
+        <a id="comfy-official" class="btn ghost small" href="http://127.0.0.1:8188/" target="_blank" rel="noreferrer">Open ComfyUI directly</a>
+        <a class="btn ghost small" href="/comfy/ui" target="_blank" rel="noreferrer">Proxy official frontend</a>
+        <a class="btn ghost small" href="/docs">LittleBoy AI API docs</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Model folders</h2><span class="muted small">ComfyUI-compatible API</span></div>
+      <div id="comfy-folders" class="comfy-grid"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Submit a workflow</h2>
+        <p class="muted small">POSTs to <code>/comfy/api/prompt</code>. Requires a reachable ComfyUI server.</p>
+        <textarea id="comfy-prompt" class="input" rows="10" placeholder='{"prompt":{"1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":"model.safetensors"}}}}'></textarea>
+        <div class="form-row wrap">
+          <button id="comfy-submit" class="btn primary small">Queue prompt</button>
+          <span id="comfy-submit-result" class="muted small"></span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Output images</h2><span id="comfy-output-count" class="badge">0</span></div>
+        <p class="muted small">Served from ComfyUI's output folder through <code>/comfy/view</code>.</p>
+        <div id="comfy-outputs" class="output-grid"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Endpoints exposed to a ComfyUI frontend</h2>
+      <pre id="comfy-endpoints" class="code-block"></pre>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script>
+    const $c = (sel) => document.querySelector(sel);
+    const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[c]);
+
+    function toastComfy(message, kind = "") {
+      const el = $c("#toast");
+      if (!el) return;
+      el.textContent = message;
+      el.className = `toast ${kind}`;
+      setTimeout(() => el.classList.add("hidden"), 3600);
+    }
+
+    async function getJson(url) {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      return response.json();
+    }
+
+    async function refreshComfy() {
+      try {
+        const [status, folders, outputs] = await Promise.all([
+          getJson("/api/comfyui/status"), getJson("/comfy/api/experiment/models"), getJson("/api/comfyui/outputs"),
+        ]);
+        $c("#comfy-badge").textContent = status.reachable ? "running" : "fallback";
+        $c("#comfy-status").innerHTML = [
+          ["Server", status.url],
+          ["Reachable", status.reachable ? "yes" : "no — model endpoints still work"],
+          ["ComfyUI home", status.home],
+          ["Models dir", status.models_dir],
+          ["Managed models", status.total_models],
+          ["Detail", status.detail],
+        ].map(([k, v]) => `<div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>`).join("");
+        $c("#comfy-official").href = status.url.replace(/\/$/, "") + "/";
+
+        const folderNames = folders.filter((f) => !["configs", "custom_nodes"].includes(f.name));
+        $c("#comfy-folders").innerHTML = folderNames.map((f) => `
+          <div class="card compact">
+            <div class="card-head"><h3>${esc(f.name)}</h3><span class="badge">${esc(f.count ?? 0)}</span></div>
+            <div class="file-list" data-folder="${esc(f.name)}">loading…</div>
+          </div>`).join("");
+        folderNames.forEach(async (f) => {
+          try {
+            const files = await getJson(`/comfy/api/experiment/models/${encodeURIComponent(f.name)}`);
+            const box = document.querySelector(`[data-folder="${CSS.escape(f.name)}"]`);
+            if (!box) return;
+            box.innerHTML = files.length
+              ? files.map((item) => `<div>${esc(item.name)} <span class="muted">${item.size ? `· ${Math.round(item.size / 1e6)} MB` : ""}</span></div>`).join("")
+              : `<span class="muted">empty</span>`;
+          } catch (_) { /* keep loading text */ }
+        });
+
+        $c("#comfy-output-count").textContent = outputs.images.length;
+        $c("#comfy-outputs").innerHTML = outputs.images.length
+          ? outputs.images.map((img) => {
+              const params = new URLSearchParams({ filename: img.name, subfolder: img.subfolder, type: img.type });
+              return `<img src="/comfy/view?${params}" alt="${esc(img.name)}" title="${esc(img.name)}" />`;
+            }).join("")
+          : `<span class="muted small">No output images yet.</span>`;
+      } catch (err) {
+        toastComfy(`ComfyUI bridge unreachable: ${err.message}`, "error");
+      }
+    }
+
+    $c("#comfy-refresh").addEventListener("click", refreshComfy);
+    $c("#comfy-submit").addEventListener("click", async () => {
+      let payload;
+      try { payload = JSON.parse($c("#comfy-prompt").value || "{}"); }
+      catch (err) { toastComfy(`Invalid JSON: ${err.message}`, "error"); return; }
+      try {
+        const response = await fetch("/comfy/api/prompt", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+        });
+        const data = await response.json();
+        $c("#comfy-submit-result").textContent = response.ok ? `Queued: ${data.prompt_id}` : JSON.stringify(data);
+        toastComfy(response.ok ? "Prompt queued" : "Prompt rejected", response.ok ? "ok" : "error");
+      } catch (err) { toastComfy(err.message, "error"); }
+    });
+
+    $c("#comfy-endpoints").textContent = [
+      "GET  /comfy/api/models                 ComfyUI model folder list",
+      "GET  /comfy/api/models/{folder}        Files in one folder",
+      "GET  /comfy/api/experiment/models      Enhanced folder info",
+      "GET  /comfy/api/experiment/models/{folder}",
+      "GET  /comfy/api/object_info            Node definitions / loader values",
+      "GET  /comfy/api/embeddings             Embedding names",
+      "GET  /comfy/api/features               Server capabilities",
+      "GET  /comfy/api/system_stats           System information",
+      "GET  /comfy/api/prompt                 Queue status",
+      "POST /comfy/api/prompt                Queue a workflow",
+      "GET  /comfy/api/queue                 Running + pending queue",
+      "GET  /comfy/api/history               Execution history",
+      "POST /comfy/api/interrupt             Interrupt execution",
+      "POST /comfy/api/upload/image          Upload an input image",
+      "GET  /comfy/view                      View an output/input image",
+      "WS   /comfy/ws                        Progress + execution events",
+      "",
+      "Management: /api/comfyui/status, /api/comfyui/folders, /api/comfyui/import",
+    ].join("\n");
+
+    refreshComfy();
+  </script>
+</body>
+</html>

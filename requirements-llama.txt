@@ -1,0 +1,6 @@
+# Optional: local GGUF inference on CPU / CUDA / Metal / Vulkan.
+# CPU wheels avoid a compiler in the container. For GPU builds see:
+# https://github.com/abetlen/llama-cpp-python#installation-with-hardware-acceleration
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+--only-binary=llama-cpp-python
+llama-cpp-python>=0.3.0

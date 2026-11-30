@@ -1,0 +1,473 @@
+"""Local model registry and resumable Hugging Face downloads."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+from .catalog import CATALOG
+from .comfyui import folder_dirs as comfy_folder_dirs
+from .config import models_dir, registry_file
+
+CHUNK_SIZE = 1024 * 1024
+HF_HOST = "https://huggingface.co"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _slug(value: str) -> str:
+    chars = [c.lower() if c.isalnum() else "-" for c in value]
+    return "".join(chars).strip("-")[:48] or "model"
+
+
+def _safe_relpath(value: str) -> Path:
+    """Keep downloads inside models/ while preserving safe shard subfolders."""
+    parts: list[str] = []
+    for raw in str(value).replace("\\", "/").split("/"):
+        part = raw.strip()
+        if part in {"", ".", ".."}:
+            continue
+        cleaned = "".join(c for c in part if c not in '\\/:*?"<>|')
+        if cleaned:
+            parts.append(cleaned)
+    if not parts:
+        return Path("model.gguf")
+    return Path(*parts)
+
+
+def _guess_format(filename: str, explicit: str = "") -> str:
+    if explicit:
+        return explicit.lower()
+    lower = filename.lower()
+    if lower.endswith(".gguf"):
+        return "gguf"
+    if lower.endswith(".safetensors") or lower.endswith(".bin"):
+        return "safetensors"
+    if lower.endswith(".strata"):
+        return "strata"
+    if lower.endswith(".pt") or "mlx" in lower:
+        return "mlx"
+    return "unknown"
+
+
+def _guess_engine(fmt: str, explicit: str = "") -> str:
+    if explicit:
+        return explicit
+    return {
+        "gguf": "llama_cpp",
+        "mlx": "mlx",
+        "safetensors": "custom",
+        "strata": "strata",
+        "comfyui": "comfyui",
+    }.get(fmt, "auto")
+
+
+def _unique_destination(root: Path, filename: str) -> Path:
+    """Return a non-colliding path inside ``root`` for ``filename``."""
+    rel = _safe_relpath(filename)
+    destination = root / rel
+    counter = 1
+    while destination.exists():
+        destination = destination.with_name(f"{destination.stem}-{counter}{destination.suffix}")
+        counter += 1
+    return destination
+
+
+@dataclass
+class InstalledModel:
+    id: str
+    name: str
+    path: str
+    fmt: str
+    engine: str
+    repo_id: str = ""
+    filename: str = ""
+    source: str = "imported"
+    notes: str = ""
+    tags: list[str] = field(default_factory=list)
+    ollama_name: str = ""
+    comfy_folder: str = ""
+    added_at: str = field(default_factory=_now)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        path = Path(self.path)
+        exists = path.is_file()
+        size = path.stat().st_size if exists else 0
+        managed_roots = [models_dir(), *comfy_folder_dirs().values()]
+        data.update(
+            {
+                "exists": exists,
+                "size_bytes": size,
+                "size_gb": round(size / (1024**3), 3),
+                "managed": any(str(path.parent.resolve()) == str(root.resolve()) for root in managed_roots),
+            }
+        )
+        return data
+
+
+class ModelManager:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._models: dict[str, InstalledModel] = {}
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._load()
+        self._reconcile()
+
+    # ---------------------------------------------------------------- registry
+    def _load(self) -> None:
+        path = registry_file()
+        if not path.exists():
+            return
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            for item in payload.get("models", []):
+                model = InstalledModel(**item)
+                self._models[model.id] = model
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save(self) -> None:
+        payload = {"version": 1, "models": [asdict(m) for m in self._models.values()]}
+        registry_file().write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def _reconcile(self) -> None:
+        """Drop stale registry entries whose files no longer exist."""
+        with self._lock:
+            stale = [mid for mid, model in self._models.items() if not Path(model.path).is_file()]
+            for mid in stale:
+                del self._models[mid]
+            if stale:
+                self._save()
+
+    def list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [m.to_dict() for m in sorted(self._models.values(), key=lambda x: x.added_at, reverse=True)]
+
+    def get(self, model_id: str) -> InstalledModel | None:
+        with self._lock:
+            return self._models.get(model_id)
+
+    def resolve(self, model_id: str) -> Path | None:
+        model = self.get(model_id)
+        if not model:
+            return None
+        path = Path(model.path)
+        return path if path.is_file() else None
+
+    def find(self, repo_id: str, filename: str) -> InstalledModel | None:
+        with self._lock:
+            return next(
+                (m for m in self._models.values() if m.repo_id == repo_id and m.filename == filename),
+                None,
+            )
+
+    def register(
+        self,
+        path: Path,
+        *,
+        name: str | None = None,
+        fmt: str | None = None,
+        engine: str | None = None,
+        repo_id: str = "",
+        filename: str = "",
+        source: str = "imported",
+        notes: str = "",
+        tags: list[str] | None = None,
+        ollama_name: str = "",
+        comfy_folder: str = "",
+    ) -> InstalledModel:
+        resolved = path.resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Model file not found: {resolved}")
+        # Anything aimed at a ComfyUI folder is an image model unless the caller
+        # explicitly says otherwise; never let it fall through to a chat engine.
+        fmt_hint = (fmt or "").strip() or ("comfyui" if comfy_folder else "")
+        engine_hint = (engine or "").strip() or ("comfyui" if comfy_folder else "")
+        fmt = _guess_format(resolved.name, fmt_hint)
+        model = InstalledModel(
+            id=f"{_slug(name or resolved.stem)}-{uuid.uuid4().hex[:6]}",
+            name=name or resolved.stem,
+            path=str(resolved),
+            fmt=fmt,
+            engine=_guess_engine(fmt, engine_hint),
+            repo_id=repo_id,
+            filename=filename,
+            source=source,
+            notes=notes,
+            tags=tags or [],
+            ollama_name=ollama_name or resolved.stem,
+            comfy_folder=comfy_folder,
+        )
+        with self._lock:
+            self._models[model.id] = model
+            self._save()
+        return model
+
+    def import_path(
+        self,
+        raw_path: str,
+        *,
+        name: str | None = None,
+        fmt: str | None = None,
+        engine: str | None = None,
+        ollama_name: str = "",
+        comfy_folder: str = "",
+        copy_to_comfy: bool = False,
+    ) -> InstalledModel:
+        path = Path(raw_path).expanduser()
+        if not path.is_absolute():
+            path = (Path.cwd() / path).resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"Model file not found: {path}")
+        if comfy_folder:
+            folders = comfy_folder_dirs(create=True)
+            if comfy_folder not in folders:
+                raise ValueError(f"Unknown ComfyUI folder: {comfy_folder}")
+            destination = _unique_destination(folders[comfy_folder], path.name)
+            if copy_to_comfy and path.resolve() != destination.resolve():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, destination)
+                path = destination
+        return self.register(
+            path,
+            name=name,
+            fmt=fmt,
+            engine=engine,
+            ollama_name=ollama_name,
+            comfy_folder=comfy_folder,
+            source="imported",
+        )
+
+    def update(self, model_id: str, **changes: Any) -> InstalledModel:
+        allowed = {"name", "notes", "tags", "ollama_name", "engine", "fmt", "comfy_folder"}
+        with self._lock:
+            model = self._models.get(model_id)
+            if not model:
+                raise KeyError(model_id)
+            for key, value in changes.items():
+                if key in allowed and value is not None:
+                    setattr(model, key, value)
+            self._save()
+            return model
+
+    def delete(self, model_id: str, *, remove_file: bool | None = None) -> bool:
+        with self._lock:
+            model = self._models.get(model_id)
+            if not model:
+                return False
+            path = Path(model.path)
+            should_remove = model.source == "downloaded" if remove_file is None else remove_file
+            del self._models[model_id]
+            self._save()
+        if should_remove and path.is_file():
+            path.unlink(missing_ok=True)
+            part = path.with_suffix(path.suffix + ".part")
+            part.unlink(missing_ok=True)
+        return True
+
+    # ---------------------------------------------------------------- downloads
+    def jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                {k: v for k, v in job.items() if k != "cancel"}
+                for job in sorted(self._jobs.values(), key=lambda j: j["created_at"], reverse=True)
+            ]
+
+    def job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return {k: v for k, v in job.items() if k != "cancel"} if job else None
+
+    def cancel_download(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job["status"] not in {"queued", "downloading"}:
+                return False
+            job["cancel"].set()
+            job["message"] = "Cancelling…"
+            return True
+
+    def download(
+        self,
+        repo_id: str,
+        filename: str,
+        *,
+        name: str | None = None,
+        fmt: str | None = None,
+        engine: str | None = None,
+        ollama_name: str = "",
+        comfy_folder: str = "",
+    ) -> str:
+        repo_id = repo_id.strip().strip("/")
+        filename = str(_safe_relpath(filename))
+        if "/" not in repo_id:
+            raise ValueError("repo_id must be 'owner/model'")
+        if comfy_folder:
+            folders = comfy_folder_dirs(create=True)
+            if comfy_folder not in folders:
+                raise ValueError(f"Unknown ComfyUI folder: {comfy_folder}")
+            if not (fmt or "").strip():
+                fmt = "comfyui"
+            if not (engine or "").strip():
+                engine = "comfyui"
+        existing = self.find(repo_id, filename)
+        if existing:
+            raise ValueError(f"Already installed: {existing.name}")
+
+        job_id = uuid.uuid4().hex[:10]
+        with self._lock:
+            self._jobs[job_id] = {
+                "id": job_id,
+                "repo_id": repo_id,
+                "filename": filename,
+                "name": name or Path(filename).stem,
+                "status": "queued",
+                "bytes": 0,
+                "total": 0,
+                "percent": 0.0,
+                "speed": 0.0,
+                "message": "Queued",
+                "error": "",
+                "created_at": _now(),
+                "comfy_folder": comfy_folder,
+                "cancel": threading.Event(),
+            }
+
+        catalog_match = next(
+            (item for item in CATALOG if item.repo_id == repo_id and item.filename == filename), None
+        )
+        thread = threading.Thread(
+            target=self._download_worker,
+            args=(job_id, catalog_match, fmt, engine, ollama_name, comfy_folder),
+            name=f"download-{job_id}",
+            daemon=True,
+        )
+        thread.start()
+        return job_id
+
+    def _download_worker(
+        self,
+        job_id: str,
+        catalog_match: Any,
+        fmt: str | None,
+        engine: str | None,
+        ollama_name: str,
+        comfy_folder: str = "",
+    ) -> None:
+        def patch(**changes: Any) -> None:
+            with self._lock:
+                self._jobs[job_id].update(changes)
+
+        with self._lock:
+            job = self._jobs[job_id]
+            repo_id, filename, display_name = job["repo_id"], job["filename"], job["name"]
+            comfy_folder = job.get("comfy_folder", "")
+            cancel: threading.Event = job["cancel"]
+
+        url = f"{HF_HOST}/{repo_id}/resolve/main/{filename}?download=true"
+        root = comfy_folder_dirs(create=True).get(comfy_folder, models_dir()) if comfy_folder else models_dir()
+        destination = _unique_destination(root, filename)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        partial = destination.with_suffix(destination.suffix + ".part")
+        resumed = partial.stat().st_size if partial.exists() else 0
+
+        patch(status="downloading", message="Connecting…", bytes=resumed)
+        try:
+            headers = {"Range": f"bytes={resumed}-"} if resumed else {}
+            with httpx.Client(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True) as client:
+                with client.stream("GET", url, headers=headers) as response:
+                    if response.status_code == 416:
+                        partial.unlink(missing_ok=True)
+                        resumed = 0
+                        with client.stream("GET", url) as retry:
+                            retry.raise_for_status()
+                            self._consume(retry, partial, 0, job_id, cancel, patch, display_name)
+                    else:
+                        response.raise_for_status()
+                        start = resumed if response.status_code == 206 else 0
+                        if start == 0 and partial.exists():
+                            partial.unlink(missing_ok=True)
+                        self._consume(response, partial, start, job_id, cancel, patch, display_name)
+
+            if cancel.is_set():
+                patch(status="cancelled", message="Cancelled", percent=0.0)
+                return
+
+            os.replace(partial, destination)
+            model = self.register(
+                destination,
+                name=display_name,
+                fmt=fmt or (catalog_match.fmt if catalog_match else None),
+                engine=engine or (catalog_match.engine if catalog_match else None),
+                repo_id=repo_id,
+                filename=filename,
+                source="downloaded",
+                tags=catalog_match.tags if catalog_match else [],
+                ollama_name=ollama_name or Path(filename).stem,
+                comfy_folder=comfy_folder,
+            )
+            patch(
+                status="done",
+                message=f"Installed as {model.name}",
+                bytes=destination.stat().st_size,
+                total=destination.stat().st_size,
+                percent=100.0,
+                speed=0.0,
+                model_id=model.id,
+            )
+        except Exception as exc:  # noqa: BLE001 - reported to the UI
+            if cancel.is_set():
+                patch(status="cancelled", message="Cancelled", percent=0.0)
+            else:
+                patch(status="failed", message="Download failed", error=f"{type(exc).__name__}: {exc}")
+
+    def _consume(
+        self,
+        response: httpx.Response,
+        partial: Path,
+        start_bytes: int,
+        job_id: str,
+        cancel: threading.Event,
+        patch: Callable[..., None],
+        display_name: str,
+    ) -> None:
+        total_header = response.headers.get("content-length")
+        total = start_bytes + (int(total_header) if total_header and total_header.isdigit() else 0)
+        written = start_bytes
+        last_bytes, last_time = start_bytes, time.monotonic()
+        mode = "ab" if start_bytes else "wb"
+        with partial.open(mode) as handle:
+            for chunk in response.iter_bytes(CHUNK_SIZE):
+                if cancel.is_set():
+                    return
+                handle.write(chunk)
+                written += len(chunk)
+                now = time.monotonic()
+                elapsed = max(now - last_time, 0.001)
+                speed = max(written - last_bytes, 0) / elapsed
+                last_bytes, last_time = written, now
+                patch(
+                    bytes=written,
+                    total=total,
+                    percent=round((written / total) * 100, 1) if total else 0.0,
+                    speed=round(speed / (1024**2), 2),
+                    message=f"Downloading {display_name}",
+                    status="downloading",
+                )
+                if total and written >= total:
+                    break
+            handle.flush()
+            os.fsync(handle.fileno())

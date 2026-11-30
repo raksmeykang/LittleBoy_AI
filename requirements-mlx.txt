@@ -1,0 +1,2 @@
+# Optional: Apple Silicon native inference (macOS only).
+mlx-lm>=0.22.0

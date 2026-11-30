@@ -1,0 +1,126 @@
+# Native launchers / app bundle
+
+Same backend and UI everywhere; only the host-side launcher changes.
+
+```
+native app (GTK + WebKitGTK)          native CLI (Rust)
+  ├─ Start / Stop / Reload buttons      ├─ start / stop / status / logs
+  ├─ embeds the PWA in its own window   └─ manages the container
+  └─ calls the CLI in the background
+            │                                    │
+            └───────────────┬────────────────────┘
+                            ▼
+        Kiri (preferred) or another Docker-compatible engine
+                            ▼
+        littleboy-ai:local → FastAPI backend + web UI on 127.0.0.1:8765
+```
+
+The PWA assets (`manifest.webmanifest`, `sw.js`, icons) are served by the
+backend itself, so the container is self-contained. On Linux the native app
+embeds that PWA in a WebKitGTK window — no external browser chrome, no terminal.
+
+## Platform status
+
+| Platform | Native app | Engine | UI hosting |
+| --- | --- | --- | --- |
+| Linux | GTK 3 + WebKitGTK 4.1 app, AppDir/AppImage bundle | Kiri context via `docker compose` | Embedded in native window |
+| macOS | planned (AppKit + WKWebView) | Kiri's Docker socket | Embedded in native window |
+| Windows | planned (WinUI/WebView2) | Kiri's named pipe / WSL2 | Embedded in native window |
+
+The image, compose file, data volume and PWA assets are shared everywhere.
+
+## Linux native app
+
+### 1. Install Kiri
+
+Kiri is a fast Docker-compatible runtime for macOS, Windows and Linux. On Linux
+it runs as a systemd service with a socket at `/run/kiri/docker.sock` and a
+Docker context named `kiri`.
+
+- Download packages: <https://runkiri.com/download>
+- Or: `curl -fsSL https://runkiri.com/install.sh | bash`
+
+Membership of the `kiri` group is root-equivalent; only add trusted users.
+The launcher also works with any other Docker engine if Kiri is not installed.
+
+### 2. Install the app bundle
+
+```bash
+cd "/path/to/LittleBoy AI"
+python3 native/generate-icons.py        # only needed to regenerate icons
+native/linux/install-app.sh             # builds CLI + installs GTK app + desktop entry
+```
+
+This installs:
+
+- `~/.local/bin/littleboy-ai` — the Rust container-management CLI
+- `~/.local/bin/littleboy-ai-app` — wrapper that starts the native app
+- `~/.local/share/littleboy-ai/littleboy_app.py` — GTK/WebKit app
+- `~/.local/share/applications/littleboy-ai.desktop` — menu entry named **LittleBoy AI**
+
+Click **LittleBoy AI** in your application menu, or run:
+
+```bash
+~/.local/bin/littleboy-ai-app
+```
+
+The window starts the container via the CLI (hiding the terminal work), waits
+for `/api/health`, then loads the UI inside the WebKit view. The header bar has
+**Start**, **Stop**, **Reload**, **Browser** and **Check for update** buttons.
+
+**Check for update** compares the newest source-file timestamp with the
+`littleboy.source-stamp` label baked into the image. When sources are newer, the
+button changes to **Update**; clicking it rebuilds the image and restarts the
+backend. Equivalent CLI commands are `littleboy-ai check-update` and
+`littleboy-ai update`.
+
+### Debian/Ubuntu .deb installer
+
+```bash
+native/linux/build-deb.sh
+sudo apt install ./native/linux/dist/littleboy-ai_0.1.0_amd64.deb
+```
+
+The package installs the CLI, GTK app, backend sources, icon and desktop entry.
+Its `postinst` script **installs Kiri automatically when it is missing**, adds
+the installing user to the `kiri` group, and refreshes desktop/icon caches.
+Build the package on the target architecture (`amd64` or `arm64`).
+
+### 3. Portable AppDir / AppImage
+
+```bash
+native/linux/bundle-appdir.sh            # AppDir with CLI + app + backend sources
+native/linux/bundle-appdir.sh --appimage # requires appimagetool in PATH
+```
+
+The AppDir bundles the backend sources needed to build the container, so the
+only host requirements are Kiri/Docker, Python 3 with PyGObject and WebKitGTK.
+
+### CLI-only install (optional)
+
+```bash
+native/linux/install.sh                  # desktop entry: "LittleBoy AI (CLI)"
+littleboy-ai start --no-open             # container only
+littleboy-ai open                        # frameless browser app window
+littleboy-ai stop / restart / status / logs / doctor
+```
+
+The CLI prefers Chromium-family browsers for `--app=` mode; Firefox on Linux
+falls back to a dedicated kiosk profile.
+
+## Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `LITTLEBIT_ROOT` | Project directory (set by the installed wrapper) |
+| `LITTLEBIT_URL` | Backend URL, default `http://127.0.0.1:8765/` |
+| `LITTLEBIT_LAUNCHER_BINARY` | CLI binary used by the GTK app |
+| `LITTLEBIT_ICON` | Window icon path |
+| `LITTLEBIT_DOCKER` | Docker-compatible CLI, default `docker` |
+| `LITTLEBIT_DOCKER_CONTEXT` | Force a context such as `kiri` |
+| `LITTLEBIT_BIND` | Host bind for port 8765, default `127.0.0.1` |
+| `LITTLEBIT_LAUNCHER_HOME` | Per-app browser profile directory (CLI `open`) |
+
+Data (models, settings, jobs) is in the `littlebit-data` Docker volume declared
+in `docker-compose.yml`, so it survives restarts and can be shared across
+launchers.
