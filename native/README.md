@@ -64,9 +64,17 @@ Click **LittleBoy AI** in your application menu, or run:
 ~/.local/bin/littleboy-ai-app
 ```
 
-The window starts the container via the CLI (hiding the terminal work), waits
-for `/api/health`, then loads the UI inside the WebKit view. The header bar has
-**Start**, **Stop**, **Reload**, **Browser** and **Check for update** buttons.
+The window starts the container via the CLI (hiding the terminal work), shows a
+startup splash while it waits for `/api/health`, then loads the UI inside the
+WebKit view. The native header bar shows the app name **LittleBoy AI** and only
+**Check for update** / **Update**. The window icon, dock icon and process name
+also use the app name and red/white icon instead of `littleboy_app.py`.
+
+Closing the window minimizes it to the system tray, keeping the backend running
+in the background. Click the tray icon to show/hide the window; its menu has
+**Show / Hide LittleBoy AI**, **Check for update** and **Quit LittleBoy AI**.
+The tray uses `org.kde.StatusNotifierItem`, so it works on Wayland/GNOME with an
+app-indicator extension, KDE and other Status Notifier hosts.
 
 The **LLM model library** and **Media model library** cards use a native folder
 picker. The chosen host directory is saved in `model-dirs.txt` under the launcher
