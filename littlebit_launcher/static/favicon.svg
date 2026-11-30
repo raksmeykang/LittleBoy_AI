@@ -1,5 +1,52 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#7c8cff"/><stop offset="1" stop-color="#46d6b0"/></linearGradient></defs>
-  <rect width="64" height="64" rx="16" fill="url(#g)"/>
-  <text x="32" y="41" font-family="system-ui,sans-serif" font-size="27" font-weight="800" fill="#fff" text-anchor="middle">BA</text>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#7c8cff"/><stop offset="1" stop-color="#46d6b0"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <g transform="translate(23.2 7) scale(0.147)">
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="340" viewBox="0 0 120 340">
+  <defs>
+    
+    <clipPath id="bomb-clip">
+      <path d="M 28,22 L 60,33 L 92,22 L 92,62 L 77,85 L 92,125 L 92,290 A 32,32 0 0 1 28,290 L 28,125 L 43,85 L 28,62 Z" />
+    </clipPath>
+  </defs>
+
+  
+  <g clip-path="url(#bomb-clip)">
+    
+    <rect x="20" y="15" width="80" height="320" fill="#1e1e1e" />
+
+    
+    <path d="M 20,15 L 45,15 L 45,62 L 58,85 L 45,125 L 45,335 L 20,335 Z" fill="#080808" />
+
+    
+    <path d="M 86,15 L 95,15 L 95,335 L 86,335 L 86,125 L 73,85 L 86,62 Z" fill="#2b2b2b" />
+
+    
+    <path d="M 43,83 Q 60,81 74,86 Q 60,86 43,86 Z" fill="#050505" />
+
+    
+    <path d="M 28,122 Q 60,119 83,127 Q 60,126 28,127 Z" fill="#050505" />
+
+    
+    <circle cx="51" cy="133" r="1.8" fill="#050505" />
+    <circle cx="62" cy="133" r="1.8" fill="#050505" />
+    <circle cx="73" cy="133" r="1.8" fill="#050505" />
+
+    
+    <path d="M 28,222 Q 60,219 83,227 Q 60,226 28,227 Z" fill="#050505" />
+
+    
+    <circle cx="51" cy="233" r="1.8" fill="#050505" />
+    <circle cx="62" cy="233" r="1.8" fill="#050505" />
+    <circle cx="73" cy="233" r="1.8" fill="#050505" />
+
+    
+    <path d="M 28,288 Q 48,312 85,306 L 92,330 L 28,330 Z" fill="#080808" />
+  </g>
+</svg>
+  </g>
 </svg>
