@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import httpx
@@ -24,6 +24,9 @@ class CatalogItem:
     tags: list[str]
     license: str = ""
     comfy_folder: str = ""  # checkpoints | loras | vae | controlnet | clip | …
+    # Repo-style models need more than one file. "@repo" expands to the HF
+    # repository's model/config/tokenizer files at download time.
+    files: list[str] = field(default_factory=list)
 
     def to_dict(self, *, installed: bool = False, selected: bool = False) -> dict[str, Any]:
         data = asdict(self)
@@ -77,12 +80,13 @@ CATALOG: list[CatalogItem] = [
         id="littlebit-qwen3-4b-mlx",
         name="LittleBit Qwen3 4B · MLX 4-bit",
         repo_id="LittleBitLLM/littlebit-qwen3-4b-mlx-4bit",
-        filename="",  # whole repository, handled by mlx-lm
+        filename="model.safetensors",
+        files=["@repo"],
         fmt="mlx",
         engine="mlx",
         bits="4.5",
         size_gb=2.1,
-        description="Apple Silicon native build (~74 tok/s on M1 Max). Downloads via mlx-lm on first use.",
+        description="Apple Silicon native build (~74 tok/s on M1 Max). Downloads the full model folder so mlx-lm can load it offline.",
         tags=["littlebit", "qwen3", "mlx", "mac"],
         license="apache-2.0",
     ),
@@ -90,12 +94,25 @@ CATALOG: list[CatalogItem] = [
         id="littlebit-qwen3-8b-055",
         name="LittleBit Qwen3 8B · 0.55 bpw (experimental)",
         repo_id="LittleBitLLM/littlebit-qwen3-8b-0.55bpw",
-        filename="",  # safetensors repository, needs custom loader
+        filename="model.safetensors",
+        files=[
+            "README.md",
+            "config.json",
+            "generation_config.json",
+            "littlebit_config.json",
+            "model.safetensors",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "special_tokens_map.json",
+            "added_tokens.json",
+            "merges.txt",
+            "vocab.json",
+        ],
         fmt="safetensors",
         engine="demo",
         bits="0.55",
         size_gb=3.0,
-        description="Sub-1-bit research checkpoint via latent factorization. Needs the LittleBit custom loader; reasoning is not recovered yet. Non-commercial license.",
+        description="Sub-1-bit research checkpoint via latent factorization. Downloads the ~3 GB weight plus configs/tokenizer; needs the LittleBit custom loader. Reasoning is not recovered yet. Non-commercial license.",
         tags=["littlebit", "sub-1-bit", "research", "custom-loader"],
         license="cc-by-nc-4.0",
     ),
@@ -103,7 +120,8 @@ CATALOG: list[CatalogItem] = [
         id="haverbex-qwen38-27b-01bpw",
         name="Qwen3.8-27B LittleBit · 0.1 bpw (Haverbex)",
         repo_id="Haverbex/Qwen3.8-27B-LittleBit-0.1bit",
-        filename="",  # multi-shard safetensors repository, needs the repo's custom loader
+        filename="model-00000.safetensors",
+        files=["@repo"],
         fmt="safetensors",
         engine="demo",
         bits="0.1",
@@ -112,8 +130,8 @@ CATALOG: list[CatalogItem] = [
             "Experimental Haverbex conversion: 0.1 target bits for the 192 decoder MLP "
             "projections, other weights BF16; stored weights ~21.6 GB. No QAT or recovery "
             "training and the published benchmarks do not preserve the original task "
-            "performance. Needs the repository's bundled custom loader; the catalog "
-            "Download button only fetches its README placeholder."
+            "performance. Download fetches all shards, configs and tokenizer files; the "
+            "repository's bundled custom loader is still required."
         ),
         tags=["littlebit", "haverbex", "qwen3.8", "27b", "sub-1-bit", "custom-loader", "experimental"],
         license="source-apache-2-0 + littlebit-cc-by-nc-4-0",
@@ -122,7 +140,8 @@ CATALOG: list[CatalogItem] = [
         id="haverbex-qwen38-27b-055bpw",
         name="Qwen3.8-27B LittleBit · 0.55 bpw (Haverbex)",
         repo_id="Haverbex/Qwen3.8-27B-LittleBit-0.55bit",
-        filename="",  # multi-shard safetensors repository, needs the repo's custom loader
+        filename="model-00000.safetensors",
+        files=["@repo"],
         fmt="safetensors",
         engine="demo",
         bits="0.55",
@@ -131,8 +150,8 @@ CATALOG: list[CatalogItem] = [
             "Experimental Haverbex conversion: 0.55 target bits for the 192 decoder MLP "
             "projections, other weights BF16; stored weights ~22.5 GB. No QAT or recovery "
             "training and the published benchmarks do not preserve the original task "
-            "performance. Needs the repository's bundled custom loader; the catalog "
-            "Download button only fetches its README placeholder."
+            "performance. Download fetches all shards, configs and tokenizer files; the "
+            "repository's bundled custom loader is still required."
         ),
         tags=["littlebit", "haverbex", "qwen3.8", "27b", "sub-1-bit", "custom-loader", "experimental"],
         license="source-apache-2-0 + littlebit-cc-by-nc-4-0",

@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 import httpx
 
-from .catalog import CATALOG
+from .catalog import CATALOG, hf_files
 from .comfyui import folder_dirs as comfy_folder_dirs
 from .config import models_dir, registry_file
 
@@ -25,6 +25,23 @@ SCAN_EXTENSIONS = {
     ".gguf", ".ggml", ".safetensors", ".bin", ".pt", ".pth", ".sft", ".strata",
     ".onnx", ".mlx", ".ckpt",
 }
+REPO_SKIP_PREFIXES = ("logs/", "evaluation/", "experiments/", "tests/", "assets/")
+
+
+def _expand_repo_files(repo_id: str, primary: str = "") -> list[str]:
+    """Expand "@repo" to the model/config/tokenizer files in an HF repository."""
+    files: list[str] = []
+    for item in hf_files(repo_id):
+        name = str(item.get("name") or "").strip()
+        if not name or name.lower().startswith(REPO_SKIP_PREFIXES):
+            continue
+        if name not in files:
+            files.append(name)
+    if primary and primary not in files:
+        files.insert(0, primary)
+    if not files:
+        raise ValueError(f"No downloadable model files found in {repo_id}")
+    return files
 
 
 def _now() -> str:
@@ -148,12 +165,27 @@ class ModelManager:
         registry_file().write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     def _reconcile(self) -> None:
-        """Drop stale registry entries whose files no longer exist."""
+        """Drop stale entries and old README placeholders from repo-style models."""
+        repo_primary = {
+            item.repo_id: item.filename
+            for item in CATALOG
+            if item.files and item.filename and item.filename != "README.md"
+        }
         with self._lock:
             stale = [mid for mid, model in self._models.items() if not Path(model.path).is_file()]
-            for mid in stale:
-                del self._models[mid]
-            if stale:
+            placeholders = [
+                mid for mid, model in self._models.items()
+                if model.source == "downloaded"
+                and model.filename == "README.md"
+                and repo_primary.get(model.repo_id)
+            ]
+            for mid in stale + placeholders:
+                model = self._models.pop(mid, None)
+                if mid in placeholders and model is not None:
+                    path = Path(model.path)
+                    if path.is_file() and path.stat().st_size < 1024 * 1024:
+                        path.unlink(missing_ok=True)
+            if stale or placeholders:
                 self._save()
 
     def list(self) -> list[dict[str, Any]]:
@@ -344,6 +376,7 @@ class ModelManager:
         repo_id: str,
         filename: str,
         *,
+        files: list[str] | None = None,
         name: str | None = None,
         fmt: str | None = None,
         engine: str | None = None,
@@ -351,9 +384,27 @@ class ModelManager:
         comfy_folder: str = "",
     ) -> str:
         repo_id = repo_id.strip().strip("/")
-        filename = str(_safe_relpath(filename))
+        primary = str(_safe_relpath(filename)) if filename else ""
         if "/" not in repo_id:
             raise ValueError("repo_id must be 'owner/model'")
+
+        raw_files = [str(item).strip() for item in (files or []) if str(item).strip()]
+        if "@repo" in raw_files:
+            raw_files = [item for item in raw_files if item != "@repo"]
+            raw_files.extend(_expand_repo_files(repo_id, primary))
+        if not raw_files:
+            if not primary:
+                raise ValueError("filename or files are required")
+            raw_files = [primary]
+        normalized: list[str] = []
+        for raw in raw_files:
+            rel = str(_safe_relpath(raw))
+            if rel not in normalized:
+                normalized.append(rel)
+        raw_files = normalized
+        if primary:
+            raw_files = [primary] + [item for item in raw_files if item != primary]
+
         if comfy_folder:
             folders = comfy_folder_dirs(create=True)
             if comfy_folder not in folders:
@@ -362,7 +413,7 @@ class ModelManager:
                 fmt = "comfyui"
             if not (engine or "").strip():
                 engine = "comfyui"
-        existing = self.find(repo_id, filename)
+        existing = self.find(repo_id, primary or raw_files[0])
         if existing:
             raise ValueError(f"Already installed: {existing.name}")
 
@@ -371,8 +422,9 @@ class ModelManager:
             self._jobs[job_id] = {
                 "id": job_id,
                 "repo_id": repo_id,
-                "filename": filename,
-                "name": name or Path(filename).stem,
+                "filename": primary or raw_files[0],
+                "files": raw_files,
+                "name": name or Path(primary or raw_files[0]).stem,
                 "status": "queued",
                 "bytes": 0,
                 "total": 0,
@@ -386,7 +438,11 @@ class ModelManager:
             }
 
         catalog_match = next(
-            (item for item in CATALOG if item.repo_id == repo_id and item.filename == filename), None
+            (
+                item for item in CATALOG
+                if item.repo_id == repo_id and item.filename == (primary or raw_files[0])
+            ),
+            None,
         )
         thread = threading.Thread(
             target=self._download_worker,
@@ -396,6 +452,16 @@ class ModelManager:
         )
         thread.start()
         return job_id
+
+    @staticmethod
+    def _remote_size(client: httpx.Client, url: str) -> int:
+        try:
+            response = client.head(url)
+            response.raise_for_status()
+            value = response.headers.get("content-length")
+            return int(value) if value and value.isdigit() else 0
+        except Exception:  # noqa: BLE001 - progress total is optional
+            return 0
 
     def _download_worker(
         self,
@@ -412,42 +478,76 @@ class ModelManager:
 
         with self._lock:
             job = self._jobs[job_id]
-            repo_id, filename, display_name = job["repo_id"], job["filename"], job["name"]
+            repo_id = job["repo_id"]
+            filename = job["filename"]
+            files = list(job.get("files") or [filename])
+            display_name = job["name"]
             comfy_folder = job.get("comfy_folder", "")
             cancel: threading.Event = job["cancel"]
 
-        url = f"{HF_HOST}/{repo_id}/resolve/main/{filename}?download=true"
+        def remote_url(name: str) -> str:
+            return f"{HF_HOST}/{repo_id}/resolve/main/{name}?download=true"
+
         root = comfy_folder_dirs(create=True).get(comfy_folder, models_dir()) if comfy_folder else models_dir()
-        destination = _unique_destination(root, filename)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        partial = destination.with_suffix(destination.suffix + ".part")
-        resumed = partial.stat().st_size if partial.exists() else 0
+        multi = len(files) > 1
+        target_root = root / _slug(repo_id) if multi else root
+        target_root.mkdir(parents=True, exist_ok=True)
 
-        patch(status="downloading", message="Connecting…", bytes=resumed)
+        patch(status="downloading", message="Connecting…", bytes=0, total=0, percent=0.0)
         try:
-            headers = {"Range": f"bytes={resumed}-"} if resumed else {}
             with httpx.Client(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True) as client:
-                with client.stream("GET", url, headers=headers) as response:
-                    if response.status_code == 416:
-                        partial.unlink(missing_ok=True)
-                        resumed = 0
-                        with client.stream("GET", url) as retry:
-                            retry.raise_for_status()
-                            self._consume(retry, partial, 0, job_id, cancel, patch, display_name)
-                    else:
-                        response.raise_for_status()
-                        start = resumed if response.status_code == 206 else 0
-                        if start == 0 and partial.exists():
+                sizes = {name: self._remote_size(client, remote_url(name)) for name in files}
+                total = sum(sizes.values())
+                completed_expected = 0
+                destinations: list[Path] = []
+
+                for index, name in enumerate(files, 1):
+                    if cancel.is_set():
+                        patch(status="cancelled", message="Cancelled", percent=0.0)
+                        return
+
+                    destination = target_root / _safe_relpath(name) if multi else _unique_destination(root, name)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    partial = destination.with_suffix(destination.suffix + ".part")
+                    resumed = partial.stat().st_size if partial.exists() else 0
+                    label = f"{display_name} ({index}/{len(files)})"
+                    url = remote_url(name)
+                    patch(message=f"Downloading {label}", status="downloading")
+
+                    headers = {"Range": f"bytes={resumed}-"} if resumed else {}
+                    with client.stream("GET", url, headers=headers) as response:
+                        if response.status_code == 416:
                             partial.unlink(missing_ok=True)
-                        self._consume(response, partial, start, job_id, cancel, patch, display_name)
+                            resumed = 0
+                            with client.stream("GET", url) as retry:
+                                retry.raise_for_status()
+                                self._consume(
+                                    retry, partial, 0, job_id, cancel, patch, label,
+                                    base_bytes=completed_expected, base_total=total,
+                                )
+                        else:
+                            response.raise_for_status()
+                            start = resumed if response.status_code == 206 else 0
+                            if start == 0 and partial.exists():
+                                partial.unlink(missing_ok=True)
+                            self._consume(
+                                response, partial, start, job_id, cancel, patch, label,
+                                base_bytes=completed_expected, base_total=total,
+                            )
 
-            if cancel.is_set():
-                patch(status="cancelled", message="Cancelled", percent=0.0)
-                return
+                    if cancel.is_set():
+                        patch(status="cancelled", message="Cancelled", percent=0.0)
+                        return
 
-            os.replace(partial, destination)
+                    os.replace(partial, destination)
+                    destinations.append(destination)
+                    completed_expected += sizes.get(name) or destination.stat().st_size
+                    patch(bytes=completed_expected, total=total or completed_expected)
+
+            primary_path = destinations[0]
+            actual_total = sum(path.stat().st_size for path in destinations)
             model = self.register(
-                destination,
+                primary_path,
                 name=display_name,
                 fmt=fmt or (catalog_match.fmt if catalog_match else None),
                 engine=engine or (catalog_match.engine if catalog_match else None),
@@ -457,12 +557,13 @@ class ModelManager:
                 tags=catalog_match.tags if catalog_match else [],
                 ollama_name=ollama_name or Path(filename).stem,
                 comfy_folder=comfy_folder,
+                notes=f"Downloaded {len(files)} files from {repo_id}" if multi else "",
             )
             patch(
                 status="done",
                 message=f"Installed as {model.name}",
-                bytes=destination.stat().st_size,
-                total=destination.stat().st_size,
+                bytes=actual_total,
+                total=actual_total,
                 percent=100.0,
                 speed=0.0,
                 model_id=model.id,
@@ -482,18 +583,24 @@ class ModelManager:
         cancel: threading.Event,
         patch: Callable[..., None],
         display_name: str,
+        *,
+        base_bytes: int = 0,
+        base_total: int = 0,
     ) -> None:
         total_header = response.headers.get("content-length")
-        total = start_bytes + (int(total_header) if total_header and total_header.isdigit() else 0)
-        written = start_bytes
-        last_bytes, last_time = start_bytes, time.monotonic()
+        file_size = int(total_header) if total_header and total_header.isdigit() else 0
+        total = base_total + start_bytes + file_size
+        file_written = start_bytes
+        written = base_bytes + start_bytes
+        last_bytes, last_time = written, time.monotonic()
         mode = "ab" if start_bytes else "wb"
         with partial.open(mode) as handle:
             for chunk in response.iter_bytes(CHUNK_SIZE):
                 if cancel.is_set():
                     return
                 handle.write(chunk)
-                written += len(chunk)
+                file_written += len(chunk)
+                written = base_bytes + file_written
                 now = time.monotonic()
                 elapsed = max(now - last_time, 0.001)
                 speed = max(written - last_bytes, 0) / elapsed
@@ -506,7 +613,7 @@ class ModelManager:
                     message=f"Downloading {display_name}",
                     status="downloading",
                 )
-                if total and written >= total:
+                if file_size and file_written >= file_size:
                     break
             handle.flush()
             os.fsync(handle.fileno())

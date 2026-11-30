@@ -758,25 +758,26 @@ function renderCatalog() {
     const button = makeButton(item.installed ? "Installed" : "Download", item.installed ? "ghost" : "primary", async () => {
       if (item.installed) { toast("Already installed", "ok"); return; }
       try {
-        if (item.fmt === "mlx" || item.fmt === "safetensors") {
-          await api("/api/models/download", {
-            method: "POST",
-            body: { repo_id: item.repo_id, filename: "README.md", name: item.name, format: item.fmt, engine: item.engine },
-          });
-          toast("Repository queued — README downloaded as a placeholder. Use custom download for full weights.", "ok");
-        } else {
-          const body = {
-            repo_id: item.repo_id, filename: item.filename, name: item.name,
-            format: item.fmt, engine: item.engine,
-          };
-          if (item.fmt === "comfyui" && item.comfy_folder) body.comfy_folder = item.comfy_folder;
-          await api("/api/models/download", { method: "POST", body });
-          toast(item.fmt === "strata"
-            ? "Strata pack download started. Launch it with Strata, then pick the server model in Chat."
-            : item.fmt === "comfyui"
-              ? `Downloading into ComfyUI/models/${item.comfy_folder || "?"} — refresh the ComfyUI tab when done.`
-              : "Download started", "ok");
-        }
+        const body = {
+          repo_id: item.repo_id,
+          filename: item.filename,
+          name: item.name,
+          format: item.fmt,
+          engine: item.engine,
+        };
+        if (item.files && item.files.length) body.files = item.files;
+        if (item.fmt === "comfyui" && item.comfy_folder) body.comfy_folder = item.comfy_folder;
+        await api("/api/models/download", { method: "POST", body });
+        toast(
+          item.files && item.files.length > 1
+            ? `Downloading ${item.files.length} files (~${item.size_gb} GB). This can take a while.`
+            : item.fmt === "strata"
+              ? "Strata pack download started. Launch it with Strata, then pick the server model in Chat."
+              : item.fmt === "comfyui"
+                ? `Downloading into ComfyUI/models/${item.comfy_folder || "?"} — refresh the ComfyUI tab when done.`
+                : "Download started",
+          "ok",
+        );
         poll();
       } catch (err) { toast(err.message, "error"); }
     });

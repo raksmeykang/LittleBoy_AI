@@ -60,12 +60,15 @@ def import_model(payload: dict[str, Any], request: Request) -> dict[str, Any]:
 def download_model(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     repo_id = str(payload.get("repo_id") or "").strip()
     filename = str(payload.get("filename") or "").strip()
-    if not repo_id or not filename:
-        raise HTTPException(400, "repo_id and filename are required")
+    raw_files = payload.get("files")
+    files = [str(item).strip() for item in raw_files if str(item).strip()] if isinstance(raw_files, list) else []
+    if not repo_id or (not filename and not files):
+        raise HTTPException(400, "repo_id and filename or files are required")
     try:
         job_id = request.app.state.models.download(
             repo_id,
             filename,
+            files=files,
             name=payload.get("name"),
             fmt=payload.get("format"),
             engine=payload.get("engine"),

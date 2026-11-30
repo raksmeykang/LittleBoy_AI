@@ -137,8 +137,9 @@ experimental repository entries alongside the official LittleBit releases:
 
 They use the repository's bundled custom loader, not GGUF, and the published
 tests do not preserve the source model's task performance. The catalog
-**Download** button registers the repository and fetches its README placeholder;
-use the Hugging Face repository for the full multi-file checkpoint.
+**Download** button now fetches the full repository (all shards, configs and
+tokenizer files, excluding logs/evaluations) into one model directory. A tiny
+README-only download is never registered as a completed model.
 
 Each native app sends its host OS with every request (`X-LittleBoy-OS`), so the
 **Engine status** card and engine selectors list only the engines for that OS:
@@ -289,7 +290,7 @@ Caveats: having a `.safetensors` file is not the same as having a working workfl
 ## Web UI
 
 - **Chat** — streaming replies, system prompt, temperature/top-p/max tokens, model and engine selectors. Qwen3 `<think>…</think>` blocks are collapsed by default.
-- **Models** — curated LittleBit, Strata and ComfyUI catalog, resumable Hugging Face downloads (including `.strata`), arbitrary repo/file download, folder-aware ComfyUI downloads/imports, local path import without copying, one-click **Launch in Strata**, rename, delete, select default, live progress.
+- **Models** — curated LittleBit, Strata and ComfyUI catalog, resumable Hugging Face downloads (including `.strata` and multi-file custom-loader repositories), arbitrary repo/file download, folder-aware ComfyUI downloads/imports, local path import without copying, one-click **Launch in Strata**, rename, delete, select default, live progress.
 - **ComfyUI** — server reachability, managed model folders, output images, link to the gateway page and to the proxied official frontend.
 - **Training** — LittleBit-2 recipes (8B/4B) or a custom shell command, editable env vars, job list, stop/delete, streaming logs.
 - **API** — base URL, endpoint table and ready-to-paste cURL/Python examples (including ComfyUI routes).
