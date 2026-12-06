@@ -356,6 +356,7 @@ function markBackendOffline(text = "Backend unreachable — retrying…") {
 }
 
 function markBackendOnline() {
+  $("#status-dot").className = "dot online";
   if (!reconnectTimer) return;
   clearInterval(reconnectTimer);
   reconnectTimer = null;
@@ -441,6 +442,7 @@ async function poll() {
       return;
     }
     const health = await api("/api/health");
+    markBackendOnline();
     $("#status-text").textContent = `${health.platform} · ${health.model_count ?? state.models.length} model(s)`;
     await refreshLoaded();
     const { base } = currentView();
