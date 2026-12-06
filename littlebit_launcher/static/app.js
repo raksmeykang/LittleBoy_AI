@@ -1239,7 +1239,9 @@ async function scanStorage(kind) {
   const config = STORAGE[kind];
   const result = await api(config.scan, { method: "POST", body: {} });
   await refreshAll();
-  toast(`Library scanned · ${result.found} model(s) added`, "ok");
+  const merged = Number(result.removed || 0);
+  const suffix = merged ? ` · ${merged} split file(s) merged` : "";
+  toast(`Library scanned · ${result.found} model(s) added${suffix}`, "ok");
 }
 
 function bindStorage() {

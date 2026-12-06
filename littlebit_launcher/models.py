@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -16,14 +17,14 @@ from typing import Any, Callable
 import httpx
 
 from .catalog import CATALOG, hf_files
-from .comfyui import folder_dirs as comfy_folder_dirs
+from .comfyui import FOLDERS as COMFY_FOLDERS, folder_dirs as comfy_folder_dirs
 from .config import models_dir, registry_file
 
 CHUNK_SIZE = 1024 * 1024
 HF_HOST = "https://huggingface.co"
 SCAN_EXTENSIONS = {
     ".gguf", ".ggml", ".safetensors", ".bin", ".pt", ".pth", ".sft", ".strata",
-    ".onnx", ".mlx", ".ckpt",
+    ".onnx", ".mlx", ".npz", ".ckpt",
 }
 REPO_SKIP_PREFIXES = ("logs/", "evaluation/", "experiments/", "tests/", "assets/")
 
@@ -93,13 +94,15 @@ def _guess_format(filename: str, explicit: str = "") -> str:
     if explicit:
         return explicit.lower()
     lower = filename.lower()
-    if lower.endswith(".gguf"):
+    if lower.endswith(".gguf") or lower.endswith(".ggml"):
         return "gguf"
     if lower.endswith(".safetensors") or lower.endswith(".bin"):
         return "safetensors"
     if lower.endswith(".strata"):
         return "strata"
-    if lower.endswith(".pt") or "mlx" in lower:
+    if lower.endswith((".mlx", ".npz")) or "mlx" in lower:
+        return "mlx"
+    if lower.endswith(".pt") or lower.endswith(".pth") or lower.endswith(".ckpt"):
         return "mlx"
     return "unknown"
 
@@ -114,6 +117,115 @@ def _guess_engine(fmt: str, explicit: str = "") -> str:
         "strata": "strata",
         "comfyui": "comfyui",
     }.get(fmt, "auto")
+
+
+SCAN_SKIP_DIRS = {".git", ".stfolder", "__pycache__", "blobs"}
+MMPROJ_RE = re.compile(r"(?:^|[._-])mmproj(?:[._-]|$)", re.IGNORECASE)
+SHARD_RE = re.compile(
+    r"^(?P<base>.+?)[.-](?P<index>\d{4,}(?:-of-\d{4,})?)$",
+    re.IGNORECASE,
+)
+GENERIC_STEMS = {"model", "models", "pytorch_model", "consolidated", "weights", "checkpoint", "pack"}
+
+
+def _scan_generated_name(name: str) -> bool:
+    low = name.strip().lower()
+    return (
+        low in GENERIC_STEMS
+        or bool(SHARD_RE.match(name))
+        or bool(re.match(r"^(model|pytorch_model|consolidated)[._-]", low))
+    )
+
+
+def _scan_display_name(base: str, folder: str) -> str:
+    """Pick a human name, preferring the folder when the file stem is generic."""
+    folder = folder.strip() or "model"
+    if folder.startswith("models--"):
+        folder = folder.split("--")[-1] or folder
+    cleaned = base.strip(" ._-")
+    if not cleaned or _scan_generated_name(cleaned):
+        return folder
+    return cleaned
+
+
+def _scan_comfy_folder(relative: str) -> str:
+    """Detect ComfyUI media folders so image models never land in LLM categories."""
+    for part in reversed([part.lower() for part in Path(relative).parts if part not in ("", ".")]):
+        if part in COMFY_FOLDERS:
+            return part
+    return ""
+
+
+def _scan_tags(relative: str, filename: str, fmt: str) -> list[str]:
+    """Infer the model family from the library path so category pages stay exclusive."""
+    text = f"{relative} {filename}".lower()
+    tags: list[str] = []
+    if "littlebit" in text or "sub-1-bit" in text:
+        tags.append("littlebit")
+    if fmt == "strata" or "strata" in text:
+        tags.append("strata")
+    if fmt == "mlx" or "mlx" in text:
+        tags.append("mlx")
+    return tags
+
+
+def _scan_groups(
+    directory: Path, filenames: list[str], root: Path,
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Group shards, split parts and projectors into one runnable model per real model."""
+    groups: dict[tuple[str, str], tuple[str, list[Path]]] = {}
+    consumed: set[str] = set()
+    for filename in filenames:
+        candidate = directory / filename
+        if candidate.suffix.lower() not in SCAN_EXTENSIONS:
+            continue
+        if filename.endswith(".part") or filename.startswith("."):
+            continue
+        if not _safe_is_file(candidate):
+            continue
+        consumed.add(str(_safe_resolve(candidate)))
+        if MMPROJ_RE.search(candidate.stem):
+            # Projector files are companions, not independently runnable models.
+            continue
+        match = SHARD_RE.match(candidate.stem)
+        display = match.group("base") if match else candidate.stem
+        key = (display.lower(), candidate.suffix.lower())
+        base, parts = groups.setdefault(key, (display, []))
+        parts.append(candidate)
+
+    try:
+        relative = str(directory.relative_to(root))
+    except ValueError:
+        relative = str(directory)
+    if relative == ".":
+        relative = ""
+
+    result: list[dict[str, Any]] = []
+    for display, parts in groups.values():
+        parts.sort(key=lambda item: item.name.lower())
+        primary = parts[0]
+        fmt = _guess_format(primary.name)
+        name = _scan_display_name(display, directory.name)
+        tags = _scan_tags(relative, primary.name, fmt)
+        comfy_folder = _scan_comfy_folder(relative)
+        if comfy_folder:
+            fmt, tags = "comfyui", ["comfyui"]
+        elif "strata" in tags and fmt != "strata":
+            fmt = "strata"
+        elif "mlx" in tags and fmt == "safetensors":
+            fmt = "mlx"
+        result.append(
+            {
+                "path": primary,
+                "name": name,
+                "fmt": fmt,
+                "engine": _guess_engine(fmt),
+                "tags": tags,
+                "comfy_folder": comfy_folder,
+                "companions": [str(_safe_resolve(part)) for part in parts[1:]],
+            }
+        )
+    return result, consumed
 
 
 def _unique_destination(root: Path, filename: str) -> Path:
@@ -247,7 +359,7 @@ class ModelManager:
             return next((m for m in self._models.values() if m.path == wanted), None)
 
     def scan_library(self, path: str = "", settings: Any | None = None) -> dict[str, Any]:
-        """Recursively register model files found in a manual library directory."""
+        """Recursively register models, grouping shards and tagging their category."""
         try:
             root_path = Path(path).expanduser() if path.strip() else models_dir(settings)
             root = _safe_resolve(root_path)
@@ -257,34 +369,73 @@ class ModelManager:
             is_dir = False
         if not is_dir:
             raise FileNotFoundError(f"Model directory not found: {root}")
+        groups: list[dict[str, Any]] = []
+        consumed: set[str] = set()
+        for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _error: None):
+            dirnames[:] = [name for name in dirnames if name not in SCAN_SKIP_DIRS]
+            found, used = _scan_groups(Path(dirpath), filenames, root)
+            groups.extend(found)
+            consumed.update(used)
+
         added: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for dirpath, _dirnames, filenames in os.walk(root, onerror=lambda _error: None):
-            for filename in filenames:
-                candidate = Path(dirpath) / filename
-                if candidate.suffix.lower() not in SCAN_EXTENSIONS:
-                    continue
-                if filename.endswith(".part") or filename.startswith("."):
-                    continue
-                if not _safe_is_file(candidate):
-                    continue
-                if self.find_path(candidate):
-                    continue
-                fmt = _guess_format(candidate.name)
-                key = str(_safe_resolve(candidate))
-                if key in seen:
-                    continue
-                seen.add(key)
-                model = self.register(
-                    candidate,
-                    name=candidate.stem,
-                    fmt=fmt,
-                    engine=_guess_engine(fmt),
-                    source="scanned",
-                    notes=f"Scanned from {root}",
-                )
-                added.append(model.to_dict())
-        return {"root": str(root), "found": len(added), "models": added}
+        primary_paths: set[str] = set()
+        for group in groups:
+            primary = group["path"]
+            key = str(_safe_resolve(primary))
+            if key in primary_paths:
+                continue
+            primary_paths.add(key)
+            existing = self.find_path(primary)
+            if existing:
+                if existing.source == "scanned":
+                    changes: dict[str, Any] = {}
+                    if sorted(existing.tags) != sorted(group["tags"]):
+                        changes["tags"] = group["tags"]
+                    if existing.fmt != group["fmt"]:
+                        changes["fmt"] = group["fmt"]
+                    if existing.engine != group["engine"]:
+                        changes["engine"] = group["engine"]
+                    if existing.comfy_folder != group["comfy_folder"]:
+                        changes["comfy_folder"] = group["comfy_folder"]
+                    if existing.name != group["name"] and _scan_generated_name(existing.name):
+                        changes["name"] = group["name"]
+                    if sorted(existing.files) != sorted(group["companions"]):
+                        changes["files"] = group["companions"]
+                    if changes:
+                        self.update(existing.id, **changes)
+                continue
+            model = self.register(
+                primary,
+                name=group["name"],
+                fmt=group["fmt"],
+                engine=group["engine"],
+                tags=group["tags"],
+                source="scanned",
+                notes=f"Scanned from {root}",
+                comfy_folder=group["comfy_folder"],
+                files=group["companions"],
+            )
+            added.append(model.to_dict())
+
+        # Drop scan-only entries for shards that are now folded into a grouped model.
+        removed = 0
+        with self._lock:
+            stale = [
+                model
+                for model in self._models.values()
+                if model.source == "scanned"
+                and model.path in consumed
+                and model.path not in primary_paths
+            ]
+        for model in stale:
+            if self.delete(model.id, remove_file=False):
+                removed += 1
+        return {
+            "root": str(root),
+            "found": len(added),
+            "removed": removed,
+            "models": added,
+        }
 
     def register(
         self,
@@ -366,7 +517,7 @@ class ModelManager:
         )
 
     def update(self, model_id: str, **changes: Any) -> InstalledModel:
-        allowed = {"name", "notes", "tags", "ollama_name", "engine", "fmt", "comfy_folder"}
+        allowed = {"name", "notes", "tags", "ollama_name", "engine", "fmt", "comfy_folder", "files"}
         with self._lock:
             model = self._models.get(model_id)
             if not model:
