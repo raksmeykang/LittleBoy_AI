@@ -28,6 +28,27 @@ SCAN_EXTENSIONS = {
 REPO_SKIP_PREFIXES = ("logs/", "evaluation/", "experiments/", "tests/", "assets/")
 
 
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _safe_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _safe_resolve(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except OSError:
+        return path.absolute()
+
+
 def _expand_repo_files(repo_id: str, primary: str = "") -> list[str]:
     """Expand "@repo" to the model/config/tokenizer files in an HF repository."""
     files: list[str] = []
@@ -126,15 +147,18 @@ class InstalledModel:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         path = Path(self.path)
-        exists = path.is_file()
-        size = path.stat().st_size if exists else 0
+        exists = _safe_is_file(path)
+        size = _safe_size(path) if exists else 0
         managed_roots = [models_dir(), *comfy_folder_dirs().values()]
         data.update(
             {
                 "exists": exists,
                 "size_bytes": size,
                 "size_gb": round(size / (1024**3), 3),
-                "managed": any(str(path.parent.resolve()) == str(root.resolve()) for root in managed_roots),
+                "managed": any(
+                    str(_safe_resolve(path.parent)) == str(_safe_resolve(root))
+                    for root in managed_roots
+                ),
             }
         )
         return data
@@ -173,7 +197,10 @@ class ModelManager:
             if item.files and item.filename and item.filename != "README.md"
         }
         with self._lock:
-            stale = [mid for mid, model in self._models.items() if not Path(model.path).is_file()]
+            stale = [
+                mid for mid, model in self._models.items()
+                if not _safe_is_file(Path(model.path))
+            ]
             placeholders = [
                 mid for mid, model in self._models.items()
                 if model.source == "downloaded"
@@ -184,8 +211,11 @@ class ModelManager:
                 model = self._models.pop(mid, None)
                 if mid in placeholders and model is not None:
                     path = Path(model.path)
-                    if path.is_file() and path.stat().st_size < 1024 * 1024:
-                        path.unlink(missing_ok=True)
+                    if _safe_is_file(path) and _safe_size(path) < 1024 * 1024:
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
             if stale or placeholders:
                 self._save()
 
@@ -202,7 +232,7 @@ class ModelManager:
         if not model:
             return None
         path = Path(model.path)
-        return path if path.is_file() else None
+        return path if _safe_is_file(path) else None
 
     def find(self, repo_id: str, filename: str) -> InstalledModel | None:
         with self._lock:
@@ -212,38 +242,48 @@ class ModelManager:
             )
 
     def find_path(self, path: Path | str) -> InstalledModel | None:
-        wanted = str(Path(path).resolve())
+        wanted = str(_safe_resolve(Path(path)))
         with self._lock:
             return next((m for m in self._models.values() if m.path == wanted), None)
 
     def scan_library(self, path: str = "", settings: Any | None = None) -> dict[str, Any]:
         """Recursively register model files found in a manual library directory."""
-        root = Path(path).expanduser().resolve() if path.strip() else models_dir(settings)
-        if not root.is_dir():
+        try:
+            root_path = Path(path).expanduser() if path.strip() else models_dir(settings)
+            root = _safe_resolve(root_path)
+            is_dir = root.is_dir()
+        except OSError:
+            root = Path(path).expanduser() if path.strip() else models_dir(settings)
+            is_dir = False
+        if not is_dir:
             raise FileNotFoundError(f"Model directory not found: {root}")
         added: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for candidate in sorted(root.rglob("*")):
-            if not candidate.is_file() or candidate.suffix.lower() not in SCAN_EXTENSIONS:
-                continue
-            if candidate.name.endswith(".part") or candidate.name.startswith("."):
-                continue
-            if self.find_path(candidate):
-                continue
-            fmt = _guess_format(candidate.name)
-            key = str(candidate.resolve())
-            if key in seen:
-                continue
-            seen.add(key)
-            model = self.register(
-                candidate,
-                name=candidate.stem,
-                fmt=fmt,
-                engine=_guess_engine(fmt),
-                source="scanned",
-                notes=f"Scanned from {root}",
-            )
-            added.append(model.to_dict())
+        for dirpath, _dirnames, filenames in os.walk(root, onerror=lambda _error: None):
+            for filename in filenames:
+                candidate = Path(dirpath) / filename
+                if candidate.suffix.lower() not in SCAN_EXTENSIONS:
+                    continue
+                if filename.endswith(".part") or filename.startswith("."):
+                    continue
+                if not _safe_is_file(candidate):
+                    continue
+                if self.find_path(candidate):
+                    continue
+                fmt = _guess_format(candidate.name)
+                key = str(_safe_resolve(candidate))
+                if key in seen:
+                    continue
+                seen.add(key)
+                model = self.register(
+                    candidate,
+                    name=candidate.stem,
+                    fmt=fmt,
+                    engine=_guess_engine(fmt),
+                    source="scanned",
+                    notes=f"Scanned from {root}",
+                )
+                added.append(model.to_dict())
         return {"root": str(root), "found": len(added), "models": added}
 
     def register(
@@ -262,8 +302,8 @@ class ModelManager:
         comfy_folder: str = "",
         files: list[str] | None = None,
     ) -> InstalledModel:
-        resolved = path.resolve()
-        if not resolved.is_file():
+        resolved = _safe_resolve(path)
+        if not _safe_is_file(resolved):
             raise FileNotFoundError(f"Model file not found: {resolved}")
         # Anything aimed at a ComfyUI folder is an image model unless the caller
         # explicitly says otherwise; never let it fall through to a chat engine.
@@ -303,15 +343,15 @@ class ModelManager:
     ) -> InstalledModel:
         path = Path(raw_path).expanduser()
         if not path.is_absolute():
-            path = (Path.cwd() / path).resolve()
-        if not path.is_file():
+            path = _safe_resolve(Path.cwd() / path)
+        if not _safe_is_file(path):
             raise FileNotFoundError(f"Model file not found: {path}")
         if comfy_folder:
             folders = comfy_folder_dirs(create=True)
             if comfy_folder not in folders:
                 raise ValueError(f"Unknown ComfyUI folder: {comfy_folder}")
             destination = _unique_destination(folders[comfy_folder], path.name)
-            if copy_to_comfy and path.resolve() != destination.resolve():
+            if copy_to_comfy and _safe_resolve(path) != _safe_resolve(destination):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, destination)
                 path = destination
@@ -349,12 +389,22 @@ class ModelManager:
             self._save()
         if should_remove:
             for target in [path, *companions]:
-                if target.is_file():
-                    target.unlink(missing_ok=True)
-                target.with_suffix(target.suffix + ".part").unlink(missing_ok=True)
+                try:
+                    if _safe_is_file(target):
+                        target.unlink(missing_ok=True)
+                    target.with_suffix(target.suffix + ".part").unlink(missing_ok=True)
+                except OSError:
+                    continue
             parent = path.parent
-            if parent.parent.resolve() == models_dir().resolve() and parent.is_dir() and not any(parent.iterdir()):
-                parent.rmdir()
+            try:
+                if (
+                    _safe_resolve(parent.parent) == _safe_resolve(models_dir())
+                    and parent.is_dir()
+                    and not any(parent.iterdir())
+                ):
+                    parent.rmdir()
+            except OSError:
+                pass
         return True
 
     # ---------------------------------------------------------------- downloads

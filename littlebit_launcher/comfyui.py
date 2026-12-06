@@ -9,6 +9,7 @@ running ComfyUI server by ``routers.comfy_compat``.
 from __future__ import annotations
 
 import mimetypes
+import os
 from pathlib import Path
 from typing import Any
 
@@ -137,11 +138,38 @@ def _safe_parts(value: str) -> list[str]:
     return parts
 
 
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _safe_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def _relative_files(root: Path, extensions: set[str] | None = None) -> list[Path]:
-    if not root.is_dir():
+    try:
+        if not root.is_dir():
+            return []
+    except OSError:
         return []
     allowed = extensions or MODEL_EXTENSIONS
-    return [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in allowed]
+    found: list[Path] = []
+    # Mounted model libraries can contain stale network-drive handles. A single
+    # unreadable file must not break the whole folder scan.
+    for dirpath, _dirnames, filenames in os.walk(root, onerror=lambda _error: None):
+        for filename in filenames:
+            path = Path(dirpath) / filename
+            if path.suffix.lower() not in allowed:
+                continue
+            if _safe_is_file(path):
+                found.append(path)
+    return found
 
 
 def scan_folder(settings: Settings | None, folder: str) -> list[str]:
@@ -165,8 +193,8 @@ def file_info(settings: Settings | None, folder: str, name: str) -> dict[str, An
     roots = [dirs[a] for a in ALIASES.get(folder, [folder]) if a in dirs]
     for index, root in enumerate(roots):
         candidate = root / name
-        if candidate.is_file():
-            return {"name": name, "pathIndex": index, "size": candidate.stat().st_size}
+        if _safe_is_file(candidate):
+            return {"name": name, "pathIndex": index, "size": _safe_size(candidate)}
     return {"name": name, "pathIndex": 0, "size": 0}
 
 
@@ -185,7 +213,7 @@ def library_files(settings: Settings | None = None) -> list[tuple[str, str, Path
             if not root:
                 continue
             for path in _relative_files(root):
-                key = str(path.resolve())
+                key = str(path)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -357,13 +385,13 @@ def resolve_media(settings: Settings | None, filename: str, subfolder: str = "",
     """Resolve a /view request to a file inside ComfyUI's output/input/temp tree."""
     settings = _settings(settings)
     kind = kind if kind in {"output", "input", "temp"} else "output"
-    root = (comfy_home(settings) / kind).resolve()
-    candidate = (root / Path(*_safe_parts(subfolder)) / Path(*_safe_parts(filename))).resolve()
     try:
+        root = (comfy_home(settings) / kind).resolve()
+        candidate = (root / Path(*_safe_parts(subfolder)) / Path(*_safe_parts(filename))).resolve()
         candidate.relative_to(root)
-    except ValueError:
+    except (OSError, ValueError):
         return None
-    return candidate if candidate.is_file() else None
+    return candidate if _safe_is_file(candidate) else None
 
 
 def media_type(path: Path) -> str:
@@ -379,6 +407,6 @@ def output_images(settings: Settings | None = None) -> list[dict[str, Any]]:
             "name": path.name,
             "subfolder": path.parent.relative_to(root).as_posix() if path.parent != root else "",
             "type": "output",
-            "size": path.stat().st_size,
+            "size": _safe_size(path),
         })
     return sorted(result, key=lambda item: item["name"], reverse=True)[:100]

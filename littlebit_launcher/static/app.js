@@ -371,13 +371,19 @@ async function fetchLoaded() {
   }
 }
 
+function optional(path, fallback) {
+  return api(path).catch(() => fallback);
+}
+
 async function refreshAll() {
   try {
     markBackendOnline();
     const [health, settings, models, catalog, downloads, engines, trainData, hardware, strata, comfy, comfyFolders, comfyOutputs, loadedData] = await Promise.all([
       api("/api/health"), api("/api/settings"), api("/api/models"), api("/api/catalog"),
       api("/api/downloads"), api("/api/engines"), api("/api/train/presets"), api("/api/hardware"), api("/api/strata"),
-      api("/api/comfyui/status"), api("/api/comfyui/folders"), api("/api/comfyui/outputs"),
+      optional("/api/comfyui/status", { reachable: false, detail: "ComfyUI status unavailable", folder_counts: {}, total_models: 0 }),
+      optional("/api/comfyui/folders", { folders: [] }),
+      optional("/api/comfyui/outputs", { images: [] }),
       fetchLoaded(),
     ]);
     state.health = health;
