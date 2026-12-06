@@ -6,6 +6,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const PAGE_META = {
   chat: ["Chat", "Talk to a locally running model."],
   models: ["LLM Models", "Fetch, manage and select LittleBit, Strata and MLX models."],
+  "loaded-models": ["LLM Models · Loaded", "Inspect models held in memory and unload them."],
   "littlebit-models": ["LLM Models · LittleBit", "LittleBit GGUF and sub-1-bit model downloads."],
   "strata-models": ["LLM Models · Strata", "Download and launch Strata packs."],
   "mlx-models": ["LLM Models · MLX", "Apple Silicon MLX model repositories."],
@@ -22,6 +23,7 @@ const PAGE_META = {
 };
 
 const PAGE_VIEWS = {
+  "loaded-models": { base: "loaded", kind: "" },
   "littlebit-models": { base: "models", kind: "littlebit" },
   "strata-models": { base: "models", kind: "strata" },
   "mlx-models": { base: "models", kind: "mlx" },
@@ -47,6 +49,8 @@ const state = {
   comfyOutputs: [],
   settings: {},
   models: [],
+  loaded: { models: [], streaming: null },
+  streaming: null,
   catalog: [],
   downloads: [],
   engines: {},
@@ -175,6 +179,7 @@ function statusBadge(status) {
     done: "var(--accent-2)", running: "var(--accent)", downloading: "var(--accent)",
     failed: "var(--danger)", cancelled: "var(--warn)", stopped: "var(--warn)",
     interrupted: "var(--warn)", queued: "var(--muted)",
+    loaded: "var(--accent-2)", loading: "var(--warn)", streaming: "var(--accent)",
   };
   return `<span class="badge" style="color:${colors[status] || "var(--muted)"}">${escapeHtml(status)}</span>`;
 }
@@ -233,6 +238,7 @@ function showPage(page, updateHash = true) {
   $("#page-subtitle").textContent = subtitle;
   if (updateHash) history.replaceState(null, "", `#/${page}`);
   applyPageFilters();
+  if (view.base === "loaded") { renderLoadedModels(); renderStreamStatus(); }
   if (view.base === "api") renderApi();
   if (view.base === "comfyui") refreshComfy();
   if (view.base === "settings") { fillSettings(); renderAndroidHardware(); renderStrataStatus(); }
@@ -289,6 +295,11 @@ function visiblePresets() {
 
 function applyPageFilters() {
   const { base, kind } = currentView();
+
+  if (base === "loaded") {
+    renderLoadedModels();
+    renderStreamStatus();
+  }
 
   if (base === "models") {
     const label = $("#catalog-label");
@@ -350,13 +361,24 @@ function markBackendOnline() {
   reconnectTimer = null;
 }
 
+async function fetchLoaded() {
+  try {
+    return await api("/api/loaded-models");
+  } catch (_) {
+    // Older backends do not expose the loaded-model registry yet. Keep the
+    // rest of the UI online instead of failing the whole poll cycle.
+    return { models: [], streaming: null };
+  }
+}
+
 async function refreshAll() {
   try {
     markBackendOnline();
-    const [health, settings, models, catalog, downloads, engines, trainData, hardware, strata, comfy, comfyFolders, comfyOutputs] = await Promise.all([
+    const [health, settings, models, catalog, downloads, engines, trainData, hardware, strata, comfy, comfyFolders, comfyOutputs, loadedData] = await Promise.all([
       api("/api/health"), api("/api/settings"), api("/api/models"), api("/api/catalog"),
       api("/api/downloads"), api("/api/engines"), api("/api/train/presets"), api("/api/hardware"), api("/api/strata"),
       api("/api/comfyui/status"), api("/api/comfyui/folders"), api("/api/comfyui/outputs"),
+      fetchLoaded(),
     ]);
     state.health = health;
     state.hardware = hardware;
@@ -366,6 +388,8 @@ async function refreshAll() {
     state.comfyOutputs = comfyOutputs.images || [];
     state.settings = settings;
     state.models = models.models;
+    state.loaded = loadedData;
+    if (loadedData.streaming) state.streaming = loadedData.streaming;
     state.catalog = catalog.items;
     state.downloads = downloads.jobs;
     state.engines = engines;
@@ -382,6 +406,8 @@ async function refreshAll() {
     $("#chat-meta").textContent = currentModelName();
 
     renderEngineStatus();
+    renderLoadedModels();
+    renderStreamStatus();
     renderInstalled();
     renderDownloads();
     renderCatalog();
@@ -410,6 +436,7 @@ async function poll() {
     }
     const health = await api("/api/health");
     $("#status-text").textContent = `${health.platform} · ${health.model_count ?? state.models.length} model(s)`;
+    await refreshLoaded();
     const { base } = currentView();
     if (base === "models") {
       const [models, downloads] = await Promise.all([api("/api/models"), api("/api/downloads")]);
@@ -627,13 +654,27 @@ async function sendChat() {
       const payload = await response.json().catch(() => ({}));
       throw new Error(payload.detail || `HTTP ${response.status}`);
     }
+    const streamModel = response.headers.get("X-LittleBoy-Model");
+    const streamEngine = response.headers.get("X-LittleBoy-Engine");
+    if (streamModel) {
+      state.streaming = { name: streamModel, engine: streamEngine || "", engine_label: streamEngine || "", state: "loading" };
+      renderStreamStatus();
+    }
     let started = false;
     await parseSSE(response, (raw) => {
       if (raw === "[DONE]") return;
       const data = JSON.parse(raw);
       if (data.error) throw new Error(data.error);
+      if (data.model && !state.streaming) {
+        state.streaming = { name: data.model, engine: "", engine_label: "", state: "streaming" };
+        renderStreamStatus();
+      }
       const delta = data.choices?.[0]?.delta?.content || "";
       if (!delta) return;
+      if (state.streaming?.state === "loading") {
+        state.streaming = { ...state.streaming, state: "streaming" };
+        renderStreamStatus();
+      }
       if (!started) { assistant.body.textContent = ""; started = true; }
       full += delta;
       assistant.body.textContent = full;
@@ -653,6 +694,9 @@ async function sendChat() {
   } finally {
     state.busy = false;
     state.controller = null;
+    state.streaming = null;
+    if (state.loaded) state.loaded.streaming = null;
+    renderStreamStatus();
     $("#send-btn").disabled = false;
     $("#stop-btn").classList.add("hidden");
   }
@@ -665,6 +709,76 @@ function bindModels() {
   $("#hf-files-btn").addEventListener("click", listHuggingFaceFiles);
   $("#hf-download-btn").addEventListener("click", downloadCustom);
   $("#import-btn").addEventListener("click", importLocal);
+}
+
+async function refreshLoaded() {
+  const data = await fetchLoaded();
+  state.loaded = data;
+  if (data.streaming) state.streaming = data.streaming;
+  renderLoadedModels();
+  renderStreamStatus();
+  return data;
+}
+
+function renderStreamStatus() {
+  const stream = state.streaming || state.loaded?.streaming;
+  const emptyLoaded = "No active stream. Start a chat to load a model.";
+  const emptyModels = "No active stream. Select a model in Chat to start streaming.";
+  const paint = (line, badge, empty) => {
+    if (!line || !badge) return;
+    if (!stream) {
+      badge.textContent = "idle";
+      line.className = "stream-line";
+      line.innerHTML = `<span class="muted small">${escapeHtml(empty)}</span>`;
+      return;
+    }
+    const loading = stream.state === "loading";
+    badge.textContent = loading ? "loading" : stream.state === "streaming" ? "streaming" : "active";
+    line.className = `stream-line ${loading ? "loading" : "live"}`;
+    const name = stream.name || stream.model_ref || "Unknown model";
+    const engine = stream.engine_label || stream.engine || "";
+    line.innerHTML = `${loading ? '<span class="spinner" aria-hidden="true"></span>' : "<span aria-hidden=\"true\">●</span>"}
+      <span class="stream-name">${loading ? "Loading" : "Streaming from"} ${escapeHtml(name)}</span>
+      ${engine ? `<span class="stream-engine">· ${escapeHtml(engine)}</span>` : ""}`;
+  };
+  paint($("#loaded-streaming"), $("#loaded-stream-state"), emptyLoaded);
+  paint($("#model-streaming"), $("#model-stream-state"), emptyModels);
+}
+
+function renderLoadedModels() {
+  const list = $("#loaded-list");
+  if (!list) return;
+  const models = state.loaded?.models || [];
+  $("#loaded-count").textContent = models.length;
+  if (!models.length) {
+    list.innerHTML = `<p class="muted small">No models loaded yet. Send a chat message to load the selected model.</p>`;
+    return;
+  }
+  list.innerHTML = "";
+  models.forEach((model) => {
+    const active = ["loading", "streaming"].includes(model.state);
+    const row = document.createElement("div");
+    row.className = `row${active ? " selected" : ""}`;
+    const main = document.createElement("div");
+    main.className = "row-main";
+    main.innerHTML = `<div class="row-title">${model.state === "loading" ? '<span class="spinner" aria-hidden="true"></span>' : ""}${statusBadge(model.state)} ${escapeHtml(model.name)}</div>
+      <div class="row-sub">${escapeHtml(model.engine_label || model.engine)} · ${escapeHtml(model.model_ref || "")} · ${model.chunks || 0} chunk(s)${model.error ? ` · ${escapeHtml(model.error)}` : ""}</div>`;
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    const unload = makeButton("Unload", "danger", async () => {
+      try {
+        await api("/api/loaded-models/unload", { method: "POST", body: { id: model.id } });
+        if (state.streaming?.id === model.id) state.streaming = null;
+        toast(`${model.name} unloaded`, "ok");
+        await refreshLoaded();
+      } catch (err) { toast(err.message, "error"); }
+    });
+    unload.disabled = active;
+    unload.title = active ? "Wait until loading/streaming finishes" : "Release this model from memory";
+    actions.appendChild(unload);
+    row.append(main, actions);
+    list.appendChild(row);
+  });
 }
 
 function renderInstalled() {

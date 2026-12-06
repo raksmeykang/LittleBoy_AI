@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import threading
-from typing import Iterator
+from typing import Any, Iterator
 
 from ..config import Settings
 from .base import ChatMessage, Engine, EngineContext, EngineUnavailable, GenerationParams
@@ -69,3 +70,23 @@ class LlamaCppEngine(Engine):
                     yield text
         except Exception as exc:  # noqa: BLE001
             raise EngineUnavailable(f"llama.cpp inference failed: {exc}") from exc
+
+
+def unload(model_path: str = "") -> int:
+    """Evict cached llama.cpp models; return the number removed."""
+    with _cache_lock:
+        if model_path:
+            keys = [key for key in _cache if key[0] == model_path]
+        else:
+            keys = list(_cache)
+        removed: list[Any] = [_cache.pop(key) for key in keys]
+    for llm in removed:
+        close = getattr(llm, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - best-effort native cleanup
+                pass
+    if removed:
+        gc.collect()
+    return len(keys)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import platform
 import threading
@@ -71,3 +72,17 @@ class MlxEngine(Engine):
             raise
         except Exception as exc:  # noqa: BLE001
             raise EngineUnavailable(f"MLX inference failed: {exc}") from exc
+
+
+def unload(source: str = "") -> int:
+    """Evict cached MLX models; return the number removed."""
+    with _cache_lock:
+        if source:
+            keys = [key for key in _cache if key == source or key.startswith(f"{source}:")]
+        else:
+            keys = list(_cache)
+        for key in keys:
+            _cache.pop(key, None)
+    if keys:
+        gc.collect()
+    return len(keys)

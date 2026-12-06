@@ -28,7 +28,9 @@ def _next_token(iterator: Any) -> Any:
         return _END
 
 
-def _resolve(request: Request, model_ref: str = "", engine_hint: str = "") -> tuple[EngineContext, Engine, str]:
+def _resolve(
+    request: Request, model_ref: str = "", engine_hint: str = ""
+) -> tuple[EngineContext, Engine, str, str]:
     settings = request.app.state.settings
     ref = (model_ref or settings.default_model or "").strip()
     if ref.lower() in {"default", "auto", "none"}:
@@ -65,7 +67,13 @@ def _resolve(request: Request, model_ref: str = "", engine_hint: str = "") -> tu
         display = f"{remote_engine.capitalize()} · {remote_name}"
     else:
         display = model.name if model else (ref or engine.label)
-    return ctx, engine, display
+    loaded_key = request.app.state.loaded_models.start(ctx, engine, display)
+    return ctx, engine, display, loaded_key
+
+
+def _header(value: str) -> str:
+    text = " ".join(str(value).split())[:200]
+    return text.encode("latin-1", "replace").decode("latin-1")
 
 
 def _params(payload: dict[str, Any], settings: Any) -> GenerationParams:
@@ -85,18 +93,29 @@ async def _events(
     engine: Engine,
     messages: list[Any],
     params: GenerationParams,
+    loaded_key: str,
 ) -> AsyncIterator[dict[str, Any]]:
-    async with request.app.state.generation_lock:
-        try:
+    loaded = request.app.state.loaded_models
+    error = ""
+    try:
+        async with request.app.state.generation_lock:
             iterator = engine.stream(ctx, messages, params)
+            streaming = False
             while True:
                 text = await asyncio.to_thread(_next_token, iterator)
                 if text is _END:
                     break
                 if text:
+                    if not streaming:
+                        loaded.streaming(loaded_key)
+                        streaming = True
+                    loaded.chunk(loaded_key)
                     yield {"type": "delta", "text": text}
-        except Exception as exc:  # noqa: BLE001 - surfaced to the client
-            yield {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
+    except Exception as exc:  # noqa: BLE001 - surfaced to the client
+        error = f"{type(exc).__name__}: {exc}"
+        yield {"type": "error", "message": error}
+    finally:
+        loaded.finish(loaded_key, error=error)
     yield {"type": "done"}
 
 
@@ -108,14 +127,16 @@ async def chat(payload: dict[str, Any], request: Request) -> Any:
     messages = to_chat_messages(raw_messages)
     if not messages:
         raise HTTPException(400, "No usable messages found")
-    ctx, engine, display = _resolve(request, str(payload.get("model") or ""), str(payload.get("engine") or ""))
+    ctx, engine, display, loaded_key = _resolve(
+        request, str(payload.get("model") or ""), str(payload.get("engine") or "")
+    )
     params = _params(payload, request.app.state.settings)
     stream = bool(payload.get("stream", True))
 
     if not stream:
         text = ""
         error = ""
-        async for event in _events(request, ctx, engine, messages, params):
+        async for event in _events(request, ctx, engine, messages, params, loaded_key):
             if event["type"] == "delta":
                 text += event["text"]
             elif event["type"] == "error":
@@ -126,7 +147,7 @@ async def chat(payload: dict[str, Any], request: Request) -> Any:
 
     async def sse() -> AsyncIterator[str]:
         yield "data: " + json.dumps({"event": "start", "model": display, "engine": engine.name}) + "\n\n"
-        async for event in _events(request, ctx, engine, messages, params):
+        async for event in _events(request, ctx, engine, messages, params, loaded_key):
             if event["type"] == "delta":
                 yield "data: " + json.dumps({"delta": event["text"]}) + "\n\n"
             elif event["type"] == "error":
@@ -136,7 +157,12 @@ async def chat(payload: dict[str, Any], request: Request) -> Any:
     return StreamingResponse(
         sse(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-LittleBoy-Model": _header(display),
+            "X-LittleBoy-Engine": _header(engine.name),
+        },
     )
 
 
@@ -205,7 +231,9 @@ async def openai_chat(payload: dict[str, Any], request: Request) -> Any:
     if not messages:
         raise HTTPException(400, "No usable messages found")
 
-    ctx, engine, display = _resolve(request, str(payload.get("model") or ""), str(payload.get("engine") or ""))
+    ctx, engine, display, loaded_key = _resolve(
+        request, str(payload.get("model") or ""), str(payload.get("engine") or "")
+    )
     params = _params(payload, request.app.state.settings)
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     created = int(time.time())
@@ -225,7 +253,7 @@ async def openai_chat(payload: dict[str, Any], request: Request) -> Any:
     if not stream:
         text = ""
         error = ""
-        async for event in _events(request, ctx, engine, messages, params):
+        async for event in _events(request, ctx, engine, messages, params, loaded_key):
             if event["type"] == "delta":
                 text += event["text"]
             elif event["type"] == "error":
@@ -249,7 +277,7 @@ async def openai_chat(payload: dict[str, Any], request: Request) -> Any:
 
     async def sse() -> AsyncIterator[str]:
         yield chunk({"role": "assistant", "content": ""})
-        async for event in _events(request, ctx, engine, messages, params):
+        async for event in _events(request, ctx, engine, messages, params, loaded_key):
             if event["type"] == "delta":
                 yield chunk({"content": event["text"]})
             elif event["type"] == "error":
@@ -260,5 +288,10 @@ async def openai_chat(payload: dict[str, Any], request: Request) -> Any:
     return StreamingResponse(
         sse(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-LittleBoy-Model": _header(display),
+            "X-LittleBoy-Engine": _header(engine.name),
+        },
     )

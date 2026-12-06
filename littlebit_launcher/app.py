@@ -13,8 +13,9 @@ from fastapi.staticfiles import StaticFiles
 
 from . import APP_NAME, __version__
 from .config import load_settings
+from .loaded import LoadedModels
 from .models import ModelManager
-from .routers import chat, comfy_compat, comfyui, models, strata, system, train
+from .routers import chat, comfy_compat, comfyui, loaded, models, strata, system, train
 from .training import TrainingManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -24,6 +25,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 async def lifespan(app: FastAPI):
     app.state.settings = load_settings()
     app.state.models = ModelManager()
+    app.state.loaded_models = LoadedModels()
     app.state.training = TrainingManager()
     app.state.generation_lock = asyncio.Lock()
     yield
@@ -47,6 +49,7 @@ def create_app() -> FastAPI:
 
     app.include_router(system.router)
     app.include_router(models.router)
+    app.include_router(loaded.router)
     app.include_router(chat.router)
     app.include_router(strata.router)
     app.include_router(comfyui.router)

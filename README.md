@@ -290,7 +290,8 @@ Caveats: having a `.safetensors` file is not the same as having a working workfl
 ## Web UI
 
 - **Chat** — streaming replies, system prompt, temperature/top-p/max tokens, model and engine selectors. Qwen3 `<think>…</think>` blocks are collapsed by default.
-- **Models** — curated LittleBit, Strata and ComfyUI catalog, resumable Hugging Face downloads (including `.strata` and multi-file custom-loader repositories), arbitrary repo/file download, folder-aware ComfyUI downloads/imports, local path import without copying, one-click **Launch in Strata**, rename, delete, select default, live progress.
+- **LLM Models → Loaded Models** — shows the active streaming source with a loading animation, lists models held by local engines, and unloads them on demand (including Ollama's server-side cache).
+- **Models** — curated LittleBit, Strata and ComfyUI catalog, resumable Hugging Face downloads (including `.strata` and multi-file custom-loader repositories), arbitrary repo/file download, folder-aware ComfyUI downloads/imports, local path import without copying, one-click **Launch in Strata**, rename, delete, select default, live progress. The **Streaming now** card identifies the model currently answering.
 - **ComfyUI** — server reachability, managed model folders, output images, link to the gateway page and to the proxied official frontend.
 - **Training** — LittleBit-2 recipes (8B/4B) or a custom shell command, editable env vars, job list, stop/delete, streaming logs.
 - **API** — base URL, endpoint table and ready-to-paste cURL/Python examples (including ComfyUI routes).
@@ -313,6 +314,12 @@ curl http://127.0.0.1:8765/v1/chat/completions \
 curl -N http://127.0.0.1:8765/api/chat \
   -H "Content-Type: application/json" \
   -d '{"messages":[{"role":"user","content":"Hi!"}],"stream":true}'
+
+# Loaded models and the active stream
+curl http://127.0.0.1:8765/api/loaded-models
+curl -X POST http://127.0.0.1:8765/api/loaded-models/unload \
+  -H "Content-Type: application/json" \
+  -d '{"id":"path:/path/to/model.gguf"}'
 ```
 
 Python:

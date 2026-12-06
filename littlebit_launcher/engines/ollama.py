@@ -61,3 +61,18 @@ class OllamaEngine(Engine):
             raise
         except Exception as exc:  # noqa: BLE001
             raise EngineUnavailable(f"Ollama request failed: {exc}") from exc
+
+
+def unload_model(settings: Settings, model: str) -> bool:
+    """Ask an Ollama-compatible server to release a model immediately."""
+    if not model:
+        return False
+    try:
+        httpx.post(
+            f"{_host(settings)}/api/generate",
+            json={"model": model, "prompt": "", "keep_alive": 0},
+            timeout=3.0,
+        )
+        return True
+    except Exception:  # noqa: BLE001 - remote unload is best-effort
+        return False

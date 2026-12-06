@@ -23,6 +23,7 @@
         <div class="nav-group">
           <button class="nav-item nav-parent" data-page="models"><span class="nav-icon">📦</span><span>LLM Models</span><span class="nav-caret">▾</span></button>
           <div class="nav-submenu">
+            <button class="nav-subitem" data-page="loaded-models">Loaded Models</button>
             <button class="nav-subitem" data-page="littlebit-models">LittleBit</button>
             <button class="nav-subitem" data-page="strata-models">Strata</button>
             <button class="nav-subitem" data-page="mlx-models">MLX</button>
@@ -129,8 +130,31 @@
         </div>
       </section>
 
+      <!-- ---------------------------------------------------- LOADED MODELS -->
+      <section id="page-loaded" class="page">
+        <div class="card stream-card" id="loaded-stream-card">
+          <div class="card-head"><h2>Streaming now</h2><span id="loaded-stream-state" class="badge">idle</span></div>
+          <div id="loaded-streaming" class="stream-line">
+            <span class="muted small">No active stream. Start a chat to load a model.</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Loaded models</h2><span id="loaded-count" class="badge">0</span></div>
+          <p class="muted small">Models held in memory by local engines or used by remote engines. Unloading frees local caches and asks Ollama-compatible servers to release the model.</p>
+          <div id="loaded-list" class="list"></div>
+        </div>
+      </section>
+
       <!-- ----------------------------------------------------------- MODELS -->
       <section id="page-models" class="page">
+        <div class="card stream-card" id="model-stream-card">
+          <div class="card-head"><h2>Streaming now</h2><span id="model-stream-state" class="badge">idle</span></div>
+          <div id="model-streaming" class="stream-line">
+            <span class="muted small">No active stream. Select a model in Chat to start streaming.</span>
+          </div>
+        </div>
+
         <div class="card" id="llm-storage-card">
           <div class="card-head"><h2>LLM model library</h2><span class="muted small">Manual directory · downloads + scan</span></div>
           <p class="muted small">Choose where GGUF/Strata/MLX downloads are stored. Scanning adds existing model files from this directory and its subfolders to the library.</p>
@@ -318,6 +342,8 @@ python run.py configs/your-lora-config.yml</pre>
               <tbody>
                 <tr data-group="common"><td><span class="method get">GET</span></td><td><code>/api/health</code></td><td>Status, paths and engine availability</td></tr>
                 <tr data-group="common"><td><span class="method get">GET</span></td><td><code>/api/models</code></td><td>List local models</td></tr>
+                <tr data-group="common"><td><span class="method get">GET</span></td><td><code>/api/loaded-models</code></td><td>Loaded models and active stream</td></tr>
+                <tr data-group="common"><td><span class="method post">POST</span></td><td><code>/api/loaded-models/unload</code></td><td>Unload a model from memory</td></tr>
                 <tr data-group="media"><td><span class="method get">GET</span></td><td><code>/api/hardware</code></td><td>Android chip/GPU/NPU detection + sidecar status</td></tr>
                 <tr data-group="llm"><td><span class="method get">GET</span></td><td><code>/api/strata</code></td><td>Strata CLI/server status and discovered models</td></tr>
                 <tr data-group="llm"><td><span class="method post">POST</span></td><td><code>/api/strata/launch</code></td><td>Start Strata with a model path, preset or pack</td></tr>
