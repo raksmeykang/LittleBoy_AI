@@ -89,13 +89,21 @@ SNI_XML = """
 </node>
 """
 
+# GNOME's AppIndicator extension and KDE both speak the Canonical DBusMenu
+# interface. The older org.freedesktop.dbusmenu interface (with its Get method)
+# is not read by either, which previously left the tray icon without a menu.
 MENU_XML = """
 <node>
-  <interface name="org.freedesktop.dbusmenu">
-    <method name="Get">
-      <arg type="i" name="id" direction="in"/>
+  <interface name="com.canonical.dbusmenu">
+    <property name="Version" type="u" access="read"/>
+    <property name="TextDirection" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="IconThemePath" type="as" access="read"/>
+    <method name="GetLayout">
+      <arg type="i" name="parent_id" direction="in"/>
       <arg type="i" name="recursion_depth" direction="in"/>
       <arg type="as" name="property_names" direction="in"/>
+      <arg type="u" name="revision" direction="out"/>
       <arg type="(ia{sv}av)" name="layout" direction="out"/>
     </method>
     <method name="GetGroupProperties">
@@ -114,9 +122,18 @@ MENU_XML = """
       <arg type="v" name="data" direction="in"/>
       <arg type="u" name="timestamp" direction="in"/>
     </method>
+    <method name="EventGroup">
+      <arg type="a(isvu)" name="events" direction="in"/>
+      <arg type="ai" name="id_errors" direction="out"/>
+    </method>
     <method name="AboutToShow">
       <arg type="i" name="id" direction="in"/>
       <arg type="b" name="update_needed" direction="out"/>
+    </method>
+    <method name="AboutToShowGroup">
+      <arg type="ai" name="ids" direction="in"/>
+      <arg type="ai" name="updates_needed" direction="out"/>
+      <arg type="ai" name="id_errors" direction="out"/>
     </method>
     <method name="AboutToClose">
       <arg type="i" name="id" direction="in"/>
@@ -131,7 +148,7 @@ MENU_XML = """
 
 
 class TrayMenu:
-    """Minimal org.freedesktop.dbusmenu server for the status icon menu."""
+    """Canonical DBusMenu (com.canonical.dbusmenu) server for the tray menu."""
 
     ITEMS = {
         1: ("Show / Hide LittleBoy AI", "show"),
@@ -142,8 +159,11 @@ class TrayMenu:
     def __init__(self, connection: Gio.DBusConnection, path: str, callbacks: dict) -> None:
         self.connection = connection
         self.callbacks = callbacks
+        self.revision = 1
         info = Gio.DBusNodeInfo.new_for_xml(MENU_XML).interfaces[0]
-        self.registration = connection.register_object(path, info, self.on_method, None, None)
+        self.registration = connection.register_object(
+            path, info, self.on_method, self.get_property, None
+        )
 
     def properties(self, item_id: int) -> dict[str, GLib.Variant]:
         if item_id == 0:
@@ -161,7 +181,9 @@ class TrayMenu:
 
     @staticmethod
     def filtered(props: dict[str, GLib.Variant], names: list[str]) -> dict[str, GLib.Variant]:
-        return {key: value for key, value in props.items() if not names or key in names}
+        if not names:
+            return dict(props)
+        return {key: value for key, value in props.items() if key in names}
 
     def layout(self, item_id: int, depth: int) -> tuple:
         children: list[GLib.Variant] = []
@@ -171,6 +193,12 @@ class TrayMenu:
                 for child_id in self.ITEMS
             ]
         return (item_id, self.properties(item_id), children)
+
+    def trigger(self, item_id: int) -> None:
+        action = self.ITEMS.get(item_id, ("", ""))[1]
+        callback = self.callbacks.get(action)
+        if callable(callback):
+            GLib.idle_add(callback)
 
     def on_method(
         self,
@@ -182,14 +210,19 @@ class TrayMenu:
         params: GLib.Variant,
         invocation: Gio.DBusMethodInvocation,
     ) -> bool:
-        if method == "Get":
+        if method == "GetLayout":
             item_id, depth, names = params.unpack()
             item_id, props, children = self.layout(item_id, depth)
             layout = (item_id, self.filtered(props, names), children)
-            invocation.return_value(GLib.Variant("((ia{sv}av))", (layout,)))
+            invocation.return_value(
+                GLib.Variant("(u(ia{sv}av))", (self.revision, layout))
+            )
         elif method == "GetGroupProperties":
             ids, names = params.unpack()
-            result = [(item_id, self.filtered(self.properties(item_id), names)) for item_id in ids]
+            result = [
+                (item_id, self.filtered(self.properties(item_id), names))
+                for item_id in ids
+            ]
             invocation.return_value(GLib.Variant("(a(ia{sv}))", (result,)))
         elif method == "GetProperty":
             item_id, name = params.unpack()
@@ -197,15 +230,39 @@ class TrayMenu:
             invocation.return_value(GLib.Variant("(v)", (value,)))
         elif method == "Event":
             item_id, event_id, _data, _timestamp = params.unpack()
-            if event_id in {"clicked", "activate"} and item_id in self.ITEMS:
-                GLib.idle_add(self.callbacks[self.ITEMS[item_id][1]])
+            if event_id in {"clicked", "activate"}:
+                self.trigger(item_id)
+        elif method == "EventGroup":
+            (events,) = params.unpack()
+            for item_id, event_id, _data, _timestamp in events:
+                if event_id in {"clicked", "activate"}:
+                    self.trigger(item_id)
+            invocation.return_value(GLib.Variant("(ai)", ([],)))
         elif method == "AboutToShow":
-            invocation.return_value(GLib.Variant("(b)", (False,)))
+            invocation.return_value(GLib.Variant("(b)", (True,)))
+        elif method == "AboutToShowGroup":
+            invocation.return_value(GLib.Variant("(aiai)", ([], [])))
         elif method == "AboutToClose":
             pass
         else:
             return False
         return True
+
+    def get_property(
+        self,
+        _connection: Gio.DBusConnection,
+        _sender: str,
+        _path: str,
+        _interface: str,
+        name: str,
+    ) -> GLib.Variant | None:
+        properties = {
+            "Version": GLib.Variant("u", 3),
+            "TextDirection": GLib.Variant("s", "ltr"),
+            "Status": GLib.Variant("s", "normal"),
+            "IconThemePath": GLib.Variant("as", []),
+        }
+        return properties.get(name)
 
 
 class StatusNotifierTray:
