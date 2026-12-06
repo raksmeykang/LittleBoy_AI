@@ -245,38 +245,47 @@ function showPage(page, updateHash = true) {
   poll();
 }
 
+function modelTags(item) {
+  return Array.isArray(item.tags) ? item.tags : [];
+}
+
+function isMediaItem(item) {
+  return item.fmt === "comfyui"
+    || item.engine === "comfyui"
+    || modelTags(item).includes("comfyui")
+    || Boolean(item.comfy_folder);
+}
+
+function isMlxItem(item) {
+  return item.fmt === "mlx" || item.engine === "mlx" || modelTags(item).includes("mlx");
+}
+
+function isStrataItem(item) {
+  return item.fmt === "strata" || item.engine === "strata" || modelTags(item).includes("strata");
+}
+
+function isLittleBitItem(item) {
+  if (isMediaItem(item) || isMlxItem(item) || isStrataItem(item)) return false;
+  const text = `${item.name || ""} ${item.repo_id || ""} ${item.id || ""}`.toLowerCase();
+  return modelTags(item).includes("littlebit") || text.includes("littlebit");
+}
+
 function visibleCatalog() {
   const { kind } = currentView();
-  if (kind === "littlebit") {
-    return state.catalog.filter((item) => item.tags.includes("littlebit") && item.fmt !== "comfyui");
-  }
-  if (kind === "strata") {
-    return state.catalog.filter((item) => item.fmt === "strata" || item.engine === "strata");
-  }
-  if (kind === "mlx") {
-    return state.catalog.filter((item) => item.fmt === "mlx" || item.engine === "mlx");
-  }
-  return state.catalog;
+  if (kind === "littlebit") return state.catalog.filter(isLittleBitItem);
+  if (kind === "strata") return state.catalog.filter(isStrataItem);
+  if (kind === "mlx") return state.catalog.filter(isMlxItem);
+  // The LLM section never shows media entries; those belong to Media Models.
+  return state.catalog.filter((item) => !isMediaItem(item));
 }
 
 function visibleModels() {
   const { kind } = currentView();
-  if (kind === "littlebit") {
-    return state.models.filter((model) => {
-      const text = `${model.name} ${model.repo_id || ""} ${model.id}`.toLowerCase();
-      return text.includes("littlebit") || (model.fmt === "gguf" && model.engine !== "strata");
-    });
-  }
-  if (kind === "strata") {
-    return state.models.filter((model) => {
-      const text = `${model.name} ${model.repo_id || ""} ${model.id}`.toLowerCase();
-      return model.fmt === "strata" || model.engine === "strata" || text.includes("strata");
-    });
-  }
-  if (kind === "mlx") {
-    return state.models.filter((model) => model.fmt === "mlx" || model.engine === "mlx");
-  }
-  return state.models;
+  if (kind === "littlebit") return state.models.filter(isLittleBitItem);
+  if (kind === "strata") return state.models.filter(isStrataItem);
+  if (kind === "mlx") return state.models.filter(isMlxItem);
+  // The LLM section never shows media entries; those belong to Media Models.
+  return state.models.filter((model) => !isMediaItem(model));
 }
 
 function visiblePresets() {
@@ -481,7 +490,7 @@ function renderChatModelOptions() {
   const select = $("#chat-model");
   const previous = select.value;
   select.innerHTML = `<option value="">Setup helper (no inference)</option>`;
-  state.models.forEach((model) => {
+  state.models.filter((model) => !isMediaItem(model)).forEach((model) => {
     const option = document.createElement("option");
     option.value = model.id;
     option.textContent = `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""}`;
@@ -729,7 +738,8 @@ async function refreshLoaded() {
 }
 
 function renderStreamStatus() {
-  const stream = state.streaming || state.loaded?.streaming;
+  const raw = state.streaming || state.loaded?.streaming;
+  const stream = raw && !isMediaItem(raw) ? raw : null;
   const emptyLoaded = "No active stream. Start a chat to load a model.";
   const emptyModels = "No active stream. Select a model in Chat to start streaming.";
   const paint = (line, badge, empty) => {
@@ -756,7 +766,7 @@ function renderStreamStatus() {
 function renderLoadedModels() {
   const list = $("#loaded-list");
   if (!list) return;
-  const models = state.loaded?.models || [];
+  const models = (state.loaded?.models || []).filter((model) => !isMediaItem(model));
   $("#loaded-count").textContent = models.length;
   if (!models.length) {
     list.innerHTML = `<p class="muted small">No models loaded yet. Send a chat message to load the selected model.</p>`;
