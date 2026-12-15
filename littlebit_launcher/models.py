@@ -664,6 +664,7 @@ class ModelManager:
 
     @staticmethod
     def _remote_size(client: httpx.Client, url: str) -> int:
+        # Legacy helper kept for compatibility; downloads no longer preflight HEAD.
         try:
             response = client.head(url)
             response.raise_for_status()
@@ -704,9 +705,7 @@ class ModelManager:
 
         patch(status="downloading", message="Connecting…", bytes=0, total=0, percent=0.0)
         try:
-            with httpx.Client(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True) as client:
-                sizes = {name: self._remote_size(client, remote_url(name)) for name in files}
-                total = sum(sizes.values())
+            with httpx.Client(timeout=httpx.Timeout(30.0, read=300.0), follow_redirects=True) as client:
                 completed_expected = 0
                 destinations: list[Path] = []
 
@@ -719,9 +718,9 @@ class ModelManager:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     partial = destination.with_suffix(destination.suffix + ".part")
                     resumed = partial.stat().st_size if partial.exists() else 0
-                    label = f"{display_name} ({index}/{len(files)})"
+                    label = f"{display_name} ({index}/{len(files)})" if multi else display_name
                     url = remote_url(name)
-                    patch(message=f"Downloading {label}", status="downloading")
+                    patch(message=f"Connecting {label}", status="downloading")
 
                     headers = {"Range": f"bytes={resumed}-"} if resumed else {}
                     with client.stream("GET", url, headers=headers) as response:
@@ -732,7 +731,7 @@ class ModelManager:
                                 retry.raise_for_status()
                                 self._consume(
                                     retry, partial, 0, job_id, cancel, patch, label,
-                                    base_bytes=completed_expected, base_total=total,
+                                    base_bytes=completed_expected, base_total=0,
                                 )
                         else:
                             response.raise_for_status()
@@ -741,7 +740,7 @@ class ModelManager:
                                 partial.unlink(missing_ok=True)
                             self._consume(
                                 response, partial, start, job_id, cancel, patch, label,
-                                base_bytes=completed_expected, base_total=total,
+                                base_bytes=completed_expected, base_total=0,
                             )
 
                     if cancel.is_set():
@@ -750,8 +749,8 @@ class ModelManager:
 
                     os.replace(partial, destination)
                     destinations.append(destination)
-                    completed_expected += sizes.get(name) or destination.stat().st_size
-                    patch(bytes=completed_expected, total=total or completed_expected)
+                    completed_expected += destination.stat().st_size
+                    patch(bytes=completed_expected, total=completed_expected)
 
             primary_path = destinations[0]
             actual_total = sum(path.stat().st_size for path in destinations)
@@ -802,7 +801,7 @@ class ModelManager:
         total = base_total + start_bytes + file_size
         file_written = start_bytes
         written = base_bytes + start_bytes
-        last_bytes, last_time = written, time.monotonic()
+        last_bytes, last_time, last_ui = written, time.monotonic(), 0.0
         mode = "ab" if start_bytes else "wb"
         with partial.open(mode) as handle:
             for chunk in response.iter_bytes(CHUNK_SIZE):
@@ -812,9 +811,11 @@ class ModelManager:
                 file_written += len(chunk)
                 written = base_bytes + file_written
                 now = time.monotonic()
+                if (now - last_ui) < 0.25 and (not file_size or file_written < file_size):
+                    continue
                 elapsed = max(now - last_time, 0.001)
                 speed = max(written - last_bytes, 0) / elapsed
-                last_bytes, last_time = written, now
+                last_bytes, last_time, last_ui = written, now, now
                 patch(
                     bytes=written,
                     total=total,
@@ -827,3 +828,11 @@ class ModelManager:
                     break
             handle.flush()
             os.fsync(handle.fileno())
+        # Final progress update even if throttled above.
+        patch(
+            bytes=written,
+            total=total,
+            percent=round((written / total) * 100, 1) if total else 0.0,
+            message=f"Downloading {display_name}",
+            status="downloading",
+        )
