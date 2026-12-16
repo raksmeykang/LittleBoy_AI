@@ -150,7 +150,7 @@ class LoadedModels:
                         entry.message = "Model ready"
                 entry.last_used = time.time()
             if self._current == key:
-                self._current = """
+                self._current = ""
 
     def get(self, key: str) -> LoadedModel | None:
         with self._lock:
