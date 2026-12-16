@@ -28,6 +28,8 @@ async def lifespan(app: FastAPI):
     app.state.loaded_models = LoadedModels()
     app.state.training = TrainingManager()
     app.state.generation_lock = asyncio.Lock()
+    import threading
+    app.state.model_load_lock = threading.Lock()
     yield
 
 

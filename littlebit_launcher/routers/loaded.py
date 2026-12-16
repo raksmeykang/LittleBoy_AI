@@ -78,13 +78,21 @@ def _load_worker(request: Request, key: str, ctx: EngineContext, engine: Any, mo
         if engine.name == "llama_cpp":
             from ..engines.llama_cpp import load_model
             manager.progress(key, percent=-1, message="Loading GGUF into memory… (real load in progress)")
-            with request.app.state.generation_lock:
+            lock = getattr(request.app.state, "model_load_lock", None)
+            if lock:
+                with lock:
+                    load_model(ctx)
+            else:
                 load_model(ctx)
             manager.progress(key, percent=100.0, message="Model loaded into memory")
         elif engine.name == "mlx":
             from ..engines.mlx import load_model
             manager.progress(key, percent=-1, message="Loading MLX model into memory… (real load in progress)")
-            with request.app.state.generation_lock:
+            lock = getattr(request.app.state, "model_load_lock", None)
+            if lock:
+                with lock:
+                    load_model(ctx)
+            else:
                 load_model(ctx)
             manager.progress(key, percent=100.0, message="Model loaded into memory")
         elif engine.name == "ollama":
@@ -95,7 +103,11 @@ def _load_worker(request: Request, key: str, ctx: EngineContext, engine: Any, mo
         elif engine.name == "littlebit":
             from ..engines.littlebit import load_model
             manager.progress(key, percent=-1, message="Loading LittleBit model (custom loader)…")
-            with request.app.state.generation_lock:
+            lock = getattr(request.app.state, "model_load_lock", None)
+            if lock:
+                with lock:
+                    load_model(ctx)
+            else:
                 load_model(ctx)
             manager.progress(key, percent=100.0, message="LittleBit model loaded")
         elif engine.name in {"strata", "android"}:
