@@ -1,20 +1,21 @@
 """LittleBit custom-loader engine.
 
-Supports LittleBit safetensors packs that need the SamsungLabs/LittleBit loader
-(e.g. Haverbex LittleBit Qwen3.5 conversions). This engine loads models via the
-LittleBit repo when available. It is intentionally explicit: if required deps or
-repo are missing, it fails with an actionable message instead of faking load.
+Loads LittleBit safetensors packs via SamsungLabs/LittleBit's quantization loader.
+This is a real loader path (no fake/demo success). If runtime deps or the specific
+model loader are unavailable, it returns a concrete error.
 """
 
 from __future__ import annotations
 
 import gc
 import importlib.util
-import os
+import inspect
+import json
 import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator
 
 from ..config import Settings, training_dir
@@ -34,7 +35,7 @@ def _repo_dir(settings: Settings) -> Path:
 
 def _ensure_repo(settings: Settings) -> Path:
     repo = _repo_dir(settings)
-    if (repo / "src" / "littlebit").is_dir() or (repo / "littlebit").is_dir() or (repo / "train.py").is_file():
+    if (repo / "quantization" / "utils" / "quant_util.py").is_file() or (repo / "src" / "littlebit").is_dir():
         return repo
     repo.mkdir(parents=True, exist_ok=True)
     try:
@@ -53,28 +54,41 @@ def _ensure_repo(settings: Settings) -> Path:
     return repo
 
 
-def _import_littlebit(repo: Path):
-    # Make repo importable (supports both src/littlebit and top-level layouts).
+def _ensure_import_path(repo: Path) -> None:
     for candidate in [repo, repo / "src"]:
         s = str(candidate)
         if candidate.exists() and s not in sys.path:
             sys.path.insert(0, s)
-    # Common module names in forks/versions.
-    errors = []
-    for mod_name in ("littlebit", "littlebit.loader", "littlebit_qwen35", "modeling_littlebit"):
-        try:
-            return __import__(mod_name, fromlist=["*"])
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{mod_name}: {exc}")
-    raise EngineUnavailable(
-        "LittleBit loader module not found in cloned repo. "
-        "This model needs a compatible SamsungLabs/LittleBit loader. "
-        f"Import attempts: {' | '.join(errors[:3])}"
-    )
 
 
 def _has_torch() -> bool:
     return importlib.util.find_spec("torch") is not None
+
+
+def _load_quant_args(model_dir: Path) -> SimpleNamespace:
+    cfg_path = model_dir / "littlebit_qwen35.json"
+    data: dict[str, Any] = {}
+    if cfg_path.exists():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    q = data.get("quantization", {}) if isinstance(data, dict) else {}
+    # Defaults align with SamsungLabs loader expectations.
+    return SimpleNamespace(
+        quant_func=str(q.get("quant_func", "SmoothSign")),
+        quant_mod=str(q.get("quant_mod", "LittleBitLinear")),
+        eff_bit=float(q.get("eff_bit", 0.55)),
+        split_dim=int(q.get("split_dim", 1024)),
+        residual=bool(q.get("residual", True)),
+        is_po2=bool(q.get("is_po2", False)),
+        num_expert=int(q.get("num_expert", 4)),
+        kv_factor=float(q.get("kv_factor", 1.0)),
+        min_split_dim=int(q.get("min_split_dim", 8)),
+        use_itq=bool(q.get("use_itq", True)),
+        itq_n_iter=int(q.get("itq_n_iter", 50)),
+        layer_limit=q.get("layer_limit"),
+    )
 
 
 class LittleBitEngine(Engine):
@@ -83,7 +97,7 @@ class LittleBitEngine(Engine):
 
     def is_available(self, settings: Settings) -> tuple[bool, str]:
         repo = _repo_dir(settings)
-        has_repo = (repo / "train.py").is_file() or (repo / "src").is_dir() or (repo / ".git").exists()
+        has_repo = (repo / "quantization" / "utils" / "quant_util.py").is_file() or (repo / "train.py").is_file()
         has_torch = _has_torch()
         if has_torch and has_repo:
             return True, f"torch installed · LittleBit repo at {repo}"
@@ -107,74 +121,101 @@ class LittleBitEngine(Engine):
 
         if not _has_torch():
             raise EngineUnavailable(
-                "Cannot load LittleBit model: PyTorch is not installed in this runtime. "
-                "Install torch/transformers and the SamsungLabs/LittleBit loader in the backend image."
+                "Cannot load LittleBit model: PyTorch is not installed in this runtime."
             )
+        try:
+            import torch  # type: ignore
+        except Exception as exc:  # noqa: BLE001
+            raise EngineUnavailable(f"PyTorch import failed: {exc}") from exc
 
-        import torch  # type: ignore
+        repo = _ensure_repo(ctx.settings)
+        _ensure_import_path(repo)
+        model_dir = Path(ctx.model_path).parent
 
-        settings = ctx.settings
-        repo = _ensure_repo(settings)
-        _import_littlebit(repo)
+        # Ensure common deps used by loader/model code.
+        missing = [m for m in ("transformers", "safetensors") if importlib.util.find_spec(m) is None]
+        if missing:
+            raise EngineUnavailable(f"Missing Python dependencies for LittleBit loader: {', '.join(missing)}")
 
-        model_dir = str(Path(ctx.model_path).parent)
-        # Try common loader entrypoints. Different LittleBit releases expose different APIs.
-        loaded: Any = None
-        tokenizer: Any = None
+        quant_args = _load_quant_args(model_dir)
         errors: list[str] = []
-        try:
-            from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore
-        except Exception as exc:  # noqa: BLE001
-            raise EngineUnavailable(f"transformers is required for LittleBit model loading: {exc}") from exc
+        model = None
+        tokenizer = None
 
-        # Attempt 1: AutoModel with trust_remote_code (works if repo provides custom code).
+        # Primary path: SamsungLabs LittleBit quant_util loader.
         try:
-            tokenizer = AutoTokenizer.from_pretrained(model_dir, trust_remote_code=True, local_files_only=True)
-            loaded = AutoModelForCausalLM.from_pretrained(
-                model_dir,
-                trust_remote_code=True,
-                local_files_only=True,
-                torch_dtype=getattr(torch, "bfloat16", None),
-                device_map="cpu",
-                low_cpu_mem_usage=True,
-            )
+            from transformers import AutoTokenizer  # type: ignore
+            tokenizer = AutoTokenizer.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"AutoModel trust_remote_code: {exc}")
-            loaded = None
-            tokenizer = None
+            errors.append(f"tokenizer: {exc}")
 
-        # Attempt 2: explicit LittleBit loader APIs if present.
-        if loaded is None:
+        try:
+            from quantization.utils.quant_util import load_quantized_model  # type: ignore
+            kwargs: dict[str, Any] = {}
+            sig = inspect.signature(load_quantized_model)
+            if "model_path" in sig.parameters:
+                kwargs["model_path"] = str(model_dir)
+            if "quant_args" in sig.parameters:
+                kwargs["quant_args"] = quant_args
+            if "torch_dtype" in sig.parameters:
+                kwargs["torch_dtype"] = getattr(torch, "bfloat16", torch.float16)
+            if "device" in sig.parameters:
+                kwargs["device"] = "cpu"
+            if "fold" in sig.parameters:
+                kwargs["fold"] = False
+            if "strict" in sig.parameters:
+                kwargs["strict"] = False
+            if "trust_remote_code" in sig.parameters:
+                kwargs["trust_remote_code"] = True
+            model = load_quantized_model(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"quant_util.load_quantized_model: {exc}")
+            model = None
+
+        # Fallback: some forks expose load_quantized_model with different names/signatures.
+        if model is None:
             try:
-                # Some versions expose load_model/load_quantized_model helpers.
-                lb = _import_littlebit(repo)
-                for fn_name in ("load_littlebit_model", "load_quantized_model", "load_model"):
-                    fn = getattr(lb, fn_name, None)
-                    if callable(fn):
-                        result = fn(model_dir)
-                        if isinstance(result, tuple) and len(result) >= 2:
-                            loaded, tokenizer = result[0], result[1]
-                        else:
-                            loaded = result
-                        if tokenizer is None:
-                            tokenizer = AutoTokenizer.from_pretrained(model_dir, trust_remote_code=True, local_files_only=True)
+                from quantization.utils import quant_util as qu  # type: ignore
+                for name in ("load_littlebit_model", "load_model"):
+                    fn = getattr(qu, name, None)
+                    if not callable(fn):
+                        continue
+                    try:
+                        model = fn(str(model_dir), quant_args)
                         break
-                if loaded is None:
-                    errors.append("No known LittleBit loader function found")
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(f"{name}: {exc}")
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"LittleBit loader API: {exc}")
+                errors.append(f"quant_util fallback: {exc}")
 
-        if loaded is None:
+        # Last fallback: transformers AutoModel if the checkpoint is actually directly loadable.
+        if model is None:
+            try:
+                from transformers import AutoModelForCausalLM  # type: ignore
+                model = AutoModelForCausalLM.from_pretrained(
+                    str(model_dir),
+                    trust_remote_code=True,
+                    local_files_only=True,
+                    torch_dtype=getattr(torch, "bfloat16", torch.float16),
+                    device_map="cpu",
+                    low_cpu_mem_usage=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"AutoModelForCausalLM: {exc}")
+
+        if model is None:
+            hint = " ".join(errors[-2:]) if errors else "unknown loader error"
             raise EngineUnavailable(
-                "LittleBit model could not be loaded by the available loader. "
-                "This pack likely needs a specific Haverbex/Samsung LittleBit runtime. "
-                + " | ".join(errors[-2:])
+                "LittleBit model could not be loaded. "
+                "This Haverbex LittleBit pack needs a compatible LittleBit/Qwen3.5 loader and enough RAM/VRAM. "
+                f"Details: {hint}"
             )
 
-        loaded.eval()
+        model.eval()
+        bundle = {"model": model, "tokenizer": tokenizer, "model_dir": str(model_dir), "quant_args": quant_args}
         with _cache_lock:
-            _cache[key] = {"model": loaded, "tokenizer": tokenizer, "model_dir": model_dir}
-            return _cache[key]
+            _cache[key] = bundle
+        return bundle
 
     def stream(self, ctx: EngineContext, messages: list[ChatMessage], params: GenerationParams) -> Iterator[str]:
         bundle = self._model(ctx)
@@ -187,15 +228,19 @@ class LittleBitEngine(Engine):
         except Exception as exc:  # noqa: BLE001
             raise EngineUnavailable("PyTorch is required for LittleBit inference.") from exc
 
-        prompt = tokenizer.apply_chat_template(
-            [{"role": m.role, "content": m.content} for m in messages],
-            tokenize=False,
-            add_generation_prompt=True,
-        ) if hasattr(tokenizer, "apply_chat_template") else "\n".join(f"{m.role}: {m.content}" for m in messages) + "\nassistant:"
-        inputs = tokenizer(prompt, return_tensors="pt")
-        inputs = {k: v.to(getattr(model, "device", "cpu")) for k, v in inputs.items()}
+        if hasattr(tokenizer, "apply_chat_template"):
+            prompt = tokenizer.apply_chat_template(
+                [{"role": m.role, "content": m.content} for m in messages],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        else:
+            prompt = "\n".join(f"{m.role}: {m.content}" for m in messages) + "\nassistant:"
 
-        # Stream via TextIteratorStreamer when available; fallback to generate+decode.
+        inputs = tokenizer(prompt, return_tensors="pt")
+        device = getattr(model, "device", "cpu")
+        inputs = {k: v.to(device) for k, v in inputs.items() if hasattr(v, "to")}
+
         try:
             from transformers import TextIteratorStreamer  # type: ignore
             streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
@@ -235,7 +280,6 @@ def load_model(ctx: EngineContext) -> None:
 
 
 def unload(model_path: str = "") -> int:
-    """Evict cached LittleBit models; return number removed."""
     removed = 0
     with _cache_lock:
         keys = [k for k in _cache if not model_path or k == model_path]
@@ -243,8 +287,7 @@ def unload(model_path: str = "") -> int:
             bundle = _cache.pop(key, None)
             if bundle is None:
                 continue
-            model = bundle.get("model")
-            del model
+            del bundle
             removed += 1
     gc.collect()
     try:
