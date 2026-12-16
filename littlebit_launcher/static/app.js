@@ -533,8 +533,6 @@ async function poll() {
     markBackendOnline();
     $("#status-text").textContent = `${health.platform} · ${health.model_count ?? state.models.length} model(s)`;
     await refreshLoaded();
-    const loading = (state.loaded?.models || []).some((m) => m.state === "loading");
-    if (loading) startLoadedPolling();
     const { base } = currentView();
     if (base === "models") {
       const [models, downloads] = await Promise.all([api("/api/models"), api("/api/downloads")]);
@@ -964,7 +962,6 @@ function renderInstalled() {
         await api("/api/loaded-models/load", { method: "POST", body: { model: model.id } });
         toast(`Loading ${model.name}…`, "ok");
         await refreshLoaded();
-        startLoadedPolling();
       } catch (err) {
         toast(err.message, "error");
         loadBtn.disabled = false;

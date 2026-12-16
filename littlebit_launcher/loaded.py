@@ -146,7 +146,7 @@ class LoadedModels:
                     entry.message = error
                 else:
                     entry.progress = 100.0
-                    if not entry.message or entry.message == "Starting model load…":
+                    if not entry.message or entry.message == "Starting model load…" or entry.message.startswith("Streaming response"):
                         entry.message = "Model ready"
                 entry.last_used = time.time()
             if self._current == key:

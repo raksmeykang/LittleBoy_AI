@@ -1,6 +1,6 @@
 /* LittleBoy AI service worker: cache the app shell only, never API traffic. */
 
-const SHELL_CACHE = "littleboy-shell-v24";
+const SHELL_CACHE = "littleboy-shell-v25";
 const SHELL_URLS = [
   "/",
   "/index.html",
