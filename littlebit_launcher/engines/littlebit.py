@@ -144,10 +144,18 @@ class LittleBitEngine(Engine):
 
         # Primary path: SamsungLabs LittleBit quant_util loader.
         try:
-            from transformers import AutoTokenizer  # type: ignore
+            from transformers import AutoConfig, AutoTokenizer  # type: ignore
             tokenizer = AutoTokenizer.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
+            config = AutoConfig.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
+            # Qwen3.5 nested configs can trip loaders expecting max_position_embeddings at top level.
+            if not hasattr(config, "max_position_embeddings"):
+                text_cfg = getattr(config, "text_config", None)
+                mpe = getattr(text_cfg, "max_position_embeddings", None) if text_cfg is not None else None
+                if mpe is not None:
+                    setattr(config, "max_position_embeddings", mpe)
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"tokenizer: {exc}")
+            errors.append(f"tokenizer/config: {exc}")
+            config = None
 
         try:
             from quantization.utils.quant_util import load_quantized_model  # type: ignore
@@ -167,6 +175,8 @@ class LittleBitEngine(Engine):
                 kwargs["strict"] = False
             if "trust_remote_code" in sig.parameters:
                 kwargs["trust_remote_code"] = True
+            if "config" in sig.parameters and config is not None:
+                kwargs["config"] = config
             model = load_quantized_model(**kwargs)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"quant_util.load_quantized_model: {exc}")
@@ -192,14 +202,16 @@ class LittleBitEngine(Engine):
         if model is None:
             try:
                 from transformers import AutoModelForCausalLM  # type: ignore
-                model = AutoModelForCausalLM.from_pretrained(
-                    str(model_dir),
+                kwargs = dict(
                     trust_remote_code=True,
                     local_files_only=True,
                     torch_dtype=getattr(torch, "bfloat16", torch.float16),
-                    device_map="cpu",
                     low_cpu_mem_usage=True,
                 )
+                if config is not None:
+                    kwargs["config"] = config
+                # Avoid device_map='auto/cpu' here because it requires accelerate in this image.
+                model = AutoModelForCausalLM.from_pretrained(str(model_dir), **kwargs)
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"AutoModelForCausalLM: {exc}")
 
