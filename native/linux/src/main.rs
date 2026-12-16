@@ -573,6 +573,7 @@ fn ensure_kiri_running(engine: &Engine) -> bool {
 
     note("starting Kiri engine...");
     let (ok, msg) = run_kiri_command(&kiri, &["engine", "start"]);
+    let mut combined = msg.clone();
     if !msg.is_empty() {
         for line in msg.lines().take(3) {
             let line = line.trim();
@@ -581,8 +582,15 @@ fn ensure_kiri_running(engine: &Engine) -> bool {
             }
         }
     }
-    if !ok {
-        note("kiri engine start failed; trying 'kiri start'...");
+    let lower = combined.to_lowercase();
+    let cannot_start = lower.contains("isn't running")
+        || lower.contains("open kiri")
+        || lower.contains("host-access")
+        || lower.contains("sudo kiri daemon");
+    if !ok || cannot_start {
+        if !cannot_start {
+            note("kiri engine start failed; trying 'kiri start'...");
+        }
         let (ok2, msg2) = run_kiri_command(&kiri, &["start"]);
         if !msg2.is_empty() {
             for line in msg2.lines().take(2) {
@@ -591,16 +599,29 @@ fn ensure_kiri_running(engine: &Engine) -> bool {
                     note(&format!("kiri: {line}"));
                 }
             }
+            if !combined.is_empty() { combined.push_str(" | "); }
+            combined.push_str(&msg2);
         }
-        if !ok2 && !engine.reachable() {
-            note("could not auto-start Kiri; open Kiri app or run 'kiri engine start'");
+        let lower2 = combined.to_lowercase();
+        let cannot_start2 = lower2.contains("isn't running")
+            || lower2.contains("open kiri")
+            || lower2.contains("host-access")
+            || lower2.contains("sudo kiri daemon");
+        if (!ok2 || cannot_start2) && !engine.reachable() && !kiri_engine_running(&kiri) {
+            note("could not auto-start Kiri engine. Open the Kiri app, or run: kiri engine start");
+            return false;
         }
     }
 
     let deadline = Instant::now() + Duration::from_secs(90);
     while Instant::now() < deadline {
-        if engine.reachable() || kiri_engine_running(&kiri) {
-            // give docker socket a moment to become usable
+        if engine.reachable() {
+            note("Kiri engine is ready");
+            return true;
+        }
+        if kiri_engine_running(&kiri) {
+            // engine reports running but docker socket may need a moment
+            std::thread::sleep(Duration::from_millis(1000));
             if engine.reachable() {
                 note("Kiri engine is ready");
                 return true;
@@ -612,7 +633,7 @@ fn ensure_kiri_running(engine: &Engine) -> bool {
         note("Kiri engine is ready");
         return true;
     }
-    note("Kiri engine did not become reachable (is Kiri installed/running?)");
+    note("Kiri engine did not become reachable. Open the Kiri app or run: kiri engine start");
     false
 }
 
