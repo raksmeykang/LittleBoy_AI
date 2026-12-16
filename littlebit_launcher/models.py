@@ -260,7 +260,19 @@ class InstalledModel:
         data = asdict(self)
         path = Path(self.path)
         exists = _safe_is_file(path)
-        size = _safe_size(path) if exists else 0
+        paths = [path, *[Path(item) for item in (self.files or [])]]
+        seen: set[str] = set()
+        size = 0
+        for candidate in paths:
+            try:
+                key = str(_safe_resolve(candidate))
+            except Exception:
+                key = str(candidate)
+            if key in seen:
+                continue
+            seen.add(key)
+            if _safe_is_file(candidate):
+                size += _safe_size(candidate)
         managed_roots = [models_dir(), *comfy_folder_dirs().values()]
         data.update(
             {

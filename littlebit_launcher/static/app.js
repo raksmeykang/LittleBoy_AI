@@ -808,13 +808,23 @@ function renderInstalled() {
     return;
   }
   list.innerHTML = "";
+  const activeDownloads = state.downloads.filter((j) => ["queued", "downloading"].includes(j.status));
+  if (activeDownloads.length) {
+    const note = document.createElement("p");
+    note.className = "muted small";
+    note.style.marginBottom = "10px";
+    note.textContent = `Download in progress: ${activeDownloads.map((j) => j.name || j.filename).join(", ")}. Size may increase until all files finish.`;
+    list.appendChild(note);
+  }
   models.forEach((model) => {
     const row = document.createElement("div");
     row.className = `row${model.id === state.settings.default_model ? " selected" : ""}`;
     const main = document.createElement("div");
     main.className = "row-main";
+    const fileCount = Array.isArray(model.files) ? model.files.length : 0;
+    const fileNote = fileCount > 1 ? ` · ${fileCount} files` : "";
     main.innerHTML = `<div class="row-title">${escapeHtml(model.name)}</div>
-      <div class="row-sub">${escapeHtml(model.fmt)} · ${model.size_gb || 0} GB · ${escapeHtml(model.repo_id || model.source)} ${model.exists ? "" : "· FILE MISSING"}</div>`;
+      <div class="row-sub">${escapeHtml(model.fmt)} · ${model.size_gb || 0} GB${fileNote} · ${escapeHtml(model.repo_id || model.source)} ${model.exists ? "" : "· FILE MISSING"}</div>`;
     const actions = document.createElement("div");
     actions.className = "row-actions";
     actions.appendChild(makeButton(model.id === state.settings.default_model ? "Active" : "Select", "ghost", async () => {
