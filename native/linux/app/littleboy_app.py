@@ -619,15 +619,36 @@ class LittleBoyApp(Gtk.Application):
         self.tray = None
 
     def quit_from_tray(self) -> None:
+        if self.quitting:
+            return
         self.quitting = True
         self.close_tray()
         if self.window is not None:
             self.window.destroy()
             self.window = None
+        threading.Thread(target=self._shutdown_backend_and_quit, daemon=True).start()
+
+    def _shutdown_backend_and_quit(self) -> None:
+        binary = launcher_binary()
+        if binary:
+            try:
+                subprocess.run(
+                    [binary, "stop"],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+            except Exception:
+                pass
+        GLib.idle_add(self._final_quit)
+
+    def _final_quit(self) -> bool:
         if self.held:
             self.release()
             self.held = False
         self.quit()
+        return False
 
     def do_shutdown(self) -> None:
         self.close_tray()
