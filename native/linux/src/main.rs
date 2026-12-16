@@ -527,13 +527,57 @@ Environment:
     );
 }
 
+fn is_kiri_engine(engine: &Engine) -> bool {
+    engine.context.as_deref() == Some("kiri") || engine.program.contains("kiri")
+}
+
+fn ensure_kiri_running(engine: &Engine) -> bool {
+    if !is_kiri_engine(engine) {
+        return false;
+    }
+    let Some(kiri) = find_in_path("kiri") else {
+        return false;
+    };
+    note("checking Kiri service...");
+    let _ = Command::new(&kiri)
+        .args(["engine", "status"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    note("starting Kiri engine...");
+    let started = Command::new(&kiri)
+        .args(["engine", "start"])
+        .status()
+        .or_else(|_| Command::new(&kiri).arg("start").status())
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !started {
+        note("kiri engine start command returned non-zero; waiting for engine anyway...");
+    }
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while Instant::now() < deadline {
+        if engine.reachable() {
+            note("Kiri engine is ready");
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+    }
+    engine.reachable()
+}
+
 fn start(root: &Path, engine: &Engine, options: &Options, url: &str) -> i32 {
     if !engine.reachable() {
-        fail(&format!(
-            "{} is not reachable. Install/start Kiri, or set LITTLEBIT_DOCKER to a working engine.",
-            engine.label()
-        ));
-        return 1;
+        let mut recovered = false;
+        if is_kiri_engine(engine) {
+            recovered = ensure_kiri_running(engine);
+        }
+        if !recovered && !engine.reachable() {
+            fail(&format!(
+                "{} is not reachable. Install/start Kiri, or set LITTLEBIT_DOCKER to a working engine.",
+                engine.label()
+            ));
+            return 1;
+        }
     }
 
     if !options.no_build && !engine.image_exists() {
