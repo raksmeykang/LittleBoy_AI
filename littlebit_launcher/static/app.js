@@ -935,8 +935,8 @@ function renderInstalled() {
     const indeterminate = loaded?.state === "loading" && (!Number.isFinite(rawPct) || rawPct < 0);
     const pct = indeterminate ? 100 : Math.max(0, Math.min(100, Number.isFinite(rawPct) ? rawPct : (loaded?.state === "loaded" ? 100 : 0)));
     const loadInfo = loaded
-      ? `<div class="row-sub">${statusBadge(loaded.state)} ${escapeHtml(loaded.message || (loaded.state === "loading" ? "Loading…" : "Ready"))}${loaded.state === "loading" && !indeterminate ? ` · ${Math.round(pct)}%` : ""}</div>
-         <div class="progress${indeterminate ? " indeterminate" : ""}"><span style="width:${pct}%"></span></div>`
+      ? `<div class="row-sub">${statusBadge(loaded.state)} ${escapeHtml(loaded.message || (loaded.state === "loading" ? "Loading…" : loaded.state === "failed" ? "Load failed" : "Ready"))}${loaded.state === "loading" && !indeterminate ? ` · ${Math.round(pct)}%` : ""}</div>
+         ${(loaded.state === "loading" || loaded.state === "loaded") ? `<div class="progress${indeterminate ? " indeterminate" : ""}"><span style="width:${pct}%"></span></div>` : ""}`
       : "";
     main.innerHTML = `<div class="row-title">${escapeHtml(model.name)}</div>
       <div class="row-sub">${escapeHtml(model.fmt)} · ${model.size_gb || 0} GB${fileNote} · ${escapeHtml(model.repo_id || model.source)} ${model.exists ? "" : "· FILE MISSING"}</div>
@@ -955,7 +955,7 @@ function renderInstalled() {
         renderInstalled(); renderChatModelOptions(); toast("Default model updated", "ok");
       } catch (err) { toast(err.message, "error"); }
     }));
-    const loadBtn = makeButton(loaded?.state === "loading" ? "Loading…" : loaded?.state === "loaded" ? "Loaded" : "Load", loaded?.state === "loaded" ? "ghost" : "primary", async () => {
+    const loadBtn = makeButton(loaded?.state === "loading" ? "Loading…" : loaded?.state === "loaded" ? "Loaded" : loaded?.state === "failed" ? "Retry Load" : "Load", loaded?.state === "loaded" ? "ghost" : "primary", async () => {
       try {
         loadBtn.disabled = true;
         loadBtn.textContent = "Loading…";
@@ -970,8 +970,9 @@ function renderInstalled() {
       }
     });
     const media = isMediaItem(model);
-    loadBtn.disabled = media || !model.exists || loaded?.state === "loading" || loaded?.state === "streaming" || loaded?.state === "loaded";
-    loadBtn.title = media ? "Load is for LLM models" : !model.exists ? "Model file missing" : loaded?.state === "loaded" ? "Model is already loaded" : loaded?.state === "loading" ? "Model is loading" : "Load this model into memory now";
+    const unsupported = (model.engine || "").toLowerCase() === "demo" || ((model.fmt || "").toLowerCase() === "safetensors" && !["llama_cpp","mlx","ollama","strata","android"].includes((model.engine||"").toLowerCase()));
+    loadBtn.disabled = media || !model.exists || loaded?.state === "loading" || loaded?.state === "streaming" || (loaded?.state === "loaded" && !loaded?.error);
+    loadBtn.title = media ? "Load is for LLM models" : !model.exists ? "Model file missing" : unsupported && !loaded?.error ? "This model has no real loader engine configured (demo/setup-only)" : loaded?.state === "loaded" ? "Model is already loaded" : loaded?.state === "loading" ? "Model is loading" : "Load this model into memory now";
     actions.appendChild(loadBtn);
     if (["strata", "gguf"].includes(model.fmt)) {
       actions.appendChild(makeButton("Launch in Strata", "ghost", async () => {

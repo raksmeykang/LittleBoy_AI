@@ -99,7 +99,10 @@ def _load_worker(request: Request, key: str, ctx: EngineContext, engine: Any, mo
                 raise EngineUnavailable(detail)
             manager.progress(key, percent=100.0, message=f"Remote engine ready: {detail}")
         elif engine.name == "demo":
-            manager.progress(key, percent=100.0, message="Demo mode (no model loaded)")
+            raise EngineUnavailable(
+                "This model can't be loaded by a real local inference engine in LittleBoy AI yet "
+                "(demo/setup mode only). Use a supported GGUF/MLX/Ollama/Strata model, or a custom loader integration."
+            )
         else:
             raise EngineUnavailable(f"Manual load is not supported for engine '{engine.name}'")
         manager.finish(key)
@@ -114,6 +117,8 @@ def load_model_endpoint(payload: dict[str, Any], request: Request) -> dict[str, 
     if not model_ref:
         raise HTTPException(400, "model is required")
     ctx, engine, display, model = _resolve_model(request, model_ref, engine_hint)
+    if engine.name == "demo":
+        raise HTTPException(400, "This model has no real loadable inference engine (demo/setup-only). It cannot be loaded into memory.")
     manager = request.app.state.loaded_models
     existing = manager.find_by_model_path(ctx.model_path) if ctx.model_path else manager.find_by_ref(engine.name, ctx.ollama_name or ctx.model_name)
     if existing and existing.state in {"loading", "loaded", "streaming"}:
