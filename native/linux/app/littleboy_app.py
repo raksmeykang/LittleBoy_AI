@@ -506,20 +506,30 @@ class LittleBoyApp(Gtk.Application):
             "<!doctype html><meta charset='utf-8'>"
             "<style>html,body{height:100%;margin:0;background:#14171c;color:#e8ecf1;"
             "font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center}"
-            ".wrap{text-align:center;max-width:32rem;padding:24px}"
+            ".wrap{text-align:center;max-width:34rem;padding:24px}"
             ".dot{display:inline-block;width:10px;height:10px;border-radius:50%;"
             "background:#f0a020;margin-right:10px;vertical-align:middle;"
             "animation:pulse 1.2s infinite}@keyframes pulse{50%{opacity:.35}}"
             ".title{font-size:18px;margin-bottom:10px}"
             "#status{color:#a9b4c0;font-size:13px;min-height:1.5em;word-break:break-word}"
-            "#elapsed{color:#7f8a96;font-size:12px;margin-top:10px}</style>"
+            "#elapsed{color:#7f8a96;font-size:12px;margin-top:10px}"
+            "#verbose{margin-top:14px;text-align:left;font:10px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;"
+            "color:#7f8a96;opacity:.72;max-height:7.5em;overflow:hidden;"
+            "-webkit-mask-image:linear-gradient(to bottom,transparent,black 18%,black 82%,transparent);"
+            "mask-image:linear-gradient(to bottom,transparent,black 18%,black 82%,transparent)}"
+            "#verbose div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style>"
             "<div class='wrap'>"
             "<div class='title'><span class='dot'></span>Starting LittleBoy AI</div>"
             "<div id='status'>Starting backend…</div>"
             "<div id='elapsed'></div>"
+            "<div id='verbose' aria-hidden='true'></div>"
             "</div>"
             "<script>"
             "const started=Date.now();"
+            "window.__lbPush=(msg)=>{const v=document.getElementById('verbose');"
+            "if(!v||!msg)return;const d=document.createElement('div');d.textContent=msg;"
+            "v.appendChild(d);while(v.children.length>5)v.removeChild(v.firstChild);};"
+            "window.__lbPush('Starting backend…');"
             "setInterval(()=>{const s=Math.floor((Date.now()-started)/1000);"
             "const m=Math.floor(s/60);"
             "document.getElementById('elapsed').textContent="
@@ -745,13 +755,19 @@ class LittleBoyApp(Gtk.Application):
             return
         GLib.idle_add(self.respond_js, token, {"containerPath": container})
 
-    def update_splash(self, message: str) -> bool:
+    def update_splash(self, message: str, verbose: bool = False) -> bool:
         if self.webview is None or not message:
             return False
         payload = json.dumps(message)
+        push = "true" if verbose else "false"
         self.webview.run_javascript(
-            "(() => { const el = document.getElementById('status');"
-            f" if (el) el.textContent = {payload}; }})();"
+            "(() => {"
+            f" const msg = {payload};"
+            f" const push = {push};"
+            " const el = document.getElementById('status');"
+            " if (el) el.textContent = msg;"
+            " if (push && window.__lbPush) window.__lbPush(msg);"
+            " })();"
         )
         return False
 
@@ -782,7 +798,7 @@ class LittleBoyApp(Gtk.Application):
                     age = int(time.monotonic() - last_line["at"])
                     msg = last_line["text"]
                     if age >= 2:
-                        GLib.idle_add(self.update_splash, f"{msg} ({age}s)")
+                        GLib.idle_add(self.update_splash, f"{msg} ({age}s)", False)
 
             hb = threading.Thread(target=heartbeat, daemon=True)
             if command == "start":
@@ -798,7 +814,7 @@ class LittleBoyApp(Gtk.Application):
                     last_line["text"] = clean
                     last_line["at"] = time.monotonic()
                     if command == "start":
-                        GLib.idle_add(self.update_splash, clean)
+                        GLib.idle_add(self.update_splash, clean, True)
             stop.set()
             ok = proc.wait(timeout=420) == 0
             if command == "check-update" and ok:
