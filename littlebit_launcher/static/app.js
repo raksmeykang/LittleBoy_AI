@@ -839,9 +839,11 @@ function renderStreamStatus() {
     line.className = `stream-line ${loading ? "loading" : "live"}`;
     const name = stream.name || stream.model_ref || "Unknown model";
     const engine = stream.engine_label || stream.engine || "";
+    const tokens = Number(stream.chunks) || 0;
     line.innerHTML = `${loading ? '<span class="spinner" aria-hidden="true"></span>' : "<span aria-hidden=\"true\">●</span>"}
       <span class="stream-name">${loading ? "Loading" : "Streaming from"} ${escapeHtml(name)}</span>
-      ${engine ? `<span class="stream-engine">· ${escapeHtml(engine)}</span>` : ""}`;
+      ${engine ? `<span class="stream-engine">· ${escapeHtml(engine)}</span>` : ""}
+      ${tokens ? `<span class="stream-engine">· ${tokens} token${tokens === 1 ? "" : "s"}</span>` : ""}`;
   };
   paint($("#loaded-streaming"), $("#loaded-stream-state"), emptyLoaded);
   paint($("#model-streaming"), $("#model-stream-state"), emptyModels);

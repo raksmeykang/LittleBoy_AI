@@ -95,6 +95,12 @@ class LoadedModels:
             else:
                 entry.name = display or entry.name
                 entry.engine_label = engine.label
+                if entry.state in {"loaded", "streaming"}:
+                    # The model is already in memory: a new request reuses it and
+                    # must not reset the entry back to "loading".
+                    entry.last_used = now
+                    self._current = key
+                    return key
             entry.state = "loading"
             entry.chunks = 0
             entry.error = ""
