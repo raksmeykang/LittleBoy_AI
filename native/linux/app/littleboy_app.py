@@ -505,11 +505,26 @@ class LittleBoyApp(Gtk.Application):
         self.webview.load_html(
             "<!doctype html><meta charset='utf-8'>"
             "<style>html,body{height:100%;margin:0;background:#14171c;color:#e8ecf1;"
-            "font:16px system-ui,sans-serif;display:grid;place-items:center}"
-            "div{text-align:center}.dot{display:inline-block;width:10px;height:10px;"
-            "border-radius:50%;background:#f0a020;margin-right:10px;"
-            "animation:pulse 1.2s infinite}@keyframes pulse{50%{opacity:.35}}</style>"
-            "<div><span class='dot'></span>Starting LittleBoy AI backend…</div>",
+            "font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center}"
+            ".wrap{text-align:center;max-width:32rem;padding:24px}"
+            ".dot{display:inline-block;width:10px;height:10px;border-radius:50%;"
+            "background:#f0a020;margin-right:10px;vertical-align:middle;"
+            "animation:pulse 1.2s infinite}@keyframes pulse{50%{opacity:.35}}"
+            ".title{font-size:18px;margin-bottom:10px}"
+            "#status{color:#a9b4c0;font-size:13px;min-height:1.5em;word-break:break-word}"
+            "#elapsed{color:#7f8a96;font-size:12px;margin-top:10px}</style>"
+            "<div class='wrap'>"
+            "<div class='title'><span class='dot'></span>Starting LittleBoy AI</div>"
+            "<div id='status'>Starting backend…</div>"
+            "<div id='elapsed'></div>"
+            "</div>"
+            "<script>"
+            "const started=Date.now();"
+            "setInterval(()=>{const s=Math.floor((Date.now()-started)/1000);"
+            "const m=Math.floor(s/60);"
+            "document.getElementById('elapsed').textContent="
+            "m?`${m}m ${s%60}s`:`${s}s`;},250);"
+            "</script>",
             self.url,
         )
 
@@ -709,6 +724,16 @@ class LittleBoyApp(Gtk.Application):
             return
         GLib.idle_add(self.respond_js, token, {"containerPath": container})
 
+    def update_splash(self, message: str) -> bool:
+        if self.webview is None or not message:
+            return False
+        payload = json.dumps(message)
+        self.webview.run_javascript(
+            "(() => { const el = document.getElementById('status');"
+            f" if (el) el.textContent = {payload}; }})();"
+        )
+        return False
+
     def run_cli(self, command: str) -> None:
         binary = launcher_binary()
         if not binary:
@@ -720,19 +745,44 @@ class LittleBoyApp(Gtk.Application):
             args.append("--no-open")
 
         try:
-            result = subprocess.run(
+            proc = subprocess.Popen(
                 args,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
-                timeout=420,
-                check=False,
+                bufsize=1,
             )
-            ok = result.returncode == 0
+            lines: list[str] = []
+            last_line = {"text": "Starting backend…", "at": time.monotonic()}
+            stop = threading.Event()
+
+            def heartbeat() -> None:
+                while not stop.wait(2):
+                    age = int(time.monotonic() - last_line["at"])
+                    msg = last_line["text"]
+                    if age >= 2:
+                        GLib.idle_add(self.update_splash, f"{msg} ({age}s)")
+
+            hb = threading.Thread(target=heartbeat, daemon=True)
+            if command == "start":
+                hb.start()
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                for line in raw.replace("\r", "\n").split("\n"):
+                    text = line.strip()
+                    if not text:
+                        continue
+                    lines.append(text)
+                    clean = text.replace("LittleBoy AI: ", "")
+                    last_line["text"] = clean
+                    last_line["at"] = time.monotonic()
+                    if command == "start":
+                        GLib.idle_add(self.update_splash, clean)
+            stop.set()
+            ok = proc.wait(timeout=420) == 0
             if command == "check-update" and ok:
-                lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
                 message = lines[0] if lines else ""
             else:
-                lines = [line for line in (result.stdout + result.stderr).splitlines() if line.strip()]
                 message = lines[-1] if lines else ""
         except Exception as exc:  # noqa: BLE001 - show any launcher failure in the UI
             ok = False
