@@ -92,6 +92,12 @@ def _load_worker(request: Request, key: str, ctx: EngineContext, engine: Any, mo
             manager.progress(key, percent=-1, message="Warming Ollama model…")
             warm_model(settings, ctx.ollama_name or ctx.model_name or ctx.model_path)
             manager.progress(key, percent=100.0, message="Ollama model warmed")
+        elif engine.name == "littlebit":
+            from ..engines.littlebit import load_model
+            manager.progress(key, percent=-1, message="Loading LittleBit model (custom loader)…")
+            with request.app.state.generation_lock:
+                load_model(ctx)
+            manager.progress(key, percent=100.0, message="LittleBit model loaded")
         elif engine.name in {"strata", "android"}:
             manager.progress(key, percent=-1, message=f"Checking {engine.label} connection…")
             available, detail = engine.is_available(settings)
@@ -118,7 +124,14 @@ def load_model_endpoint(payload: dict[str, Any], request: Request) -> dict[str, 
         raise HTTPException(400, "model is required")
     ctx, engine, display, model = _resolve_model(request, model_ref, engine_hint)
     if engine.name == "demo":
-        raise HTTPException(400, "This model has no real loadable inference engine (demo/setup-only). It cannot be loaded into memory.")
+        # Last-chance: LittleBit safetensors packs should route to the LittleBit engine.
+        text = f"{ctx.model_name} {ctx.model_path}".lower()
+        if (ctx.fmt or "").lower() == "safetensors" and ("littlebit" in text or "sub-1-bit" in text):
+            from ..engines.littlebit import LittleBitEngine
+            engine = LittleBitEngine()
+            ctx.engine = "littlebit"
+        else:
+            raise HTTPException(400, "This model has no real loadable inference engine (demo/setup-only). It cannot be loaded into memory.")
     manager = request.app.state.loaded_models
     existing = manager.find_by_model_path(ctx.model_path) if ctx.model_path else manager.find_by_ref(engine.name, ctx.ollama_name or ctx.model_name)
     if existing and existing.state in {"loading", "loaded", "streaming"}:
@@ -152,6 +165,10 @@ def unload_loaded(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         from ..engines.ollama import unload_model
 
         unload_model(settings, entry.model_ref)
+    elif entry.engine == "littlebit":
+        from ..engines.littlebit import unload
+
+        unload(entry.model_path or entry.model_ref)
 
     manager.remove(key)
     return {"ok": True, "id": key}

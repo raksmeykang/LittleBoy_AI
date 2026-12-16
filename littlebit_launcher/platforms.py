@@ -19,9 +19,9 @@ IOS = "ios"
 
 # Engines that make sense on each host OS. The demo/setup helper is universal.
 PLATFORM_ENGINES: dict[str, set[str]] = {
-    LINUX: {"llama_cpp", "ollama", "strata", "comfyui", "demo"},
-    MACOS: {"llama_cpp", "ollama", "mlx", "strata", "comfyui", "demo"},
-    WINDOWS: {"llama_cpp", "ollama", "strata", "comfyui", "demo"},
+    LINUX: {"llama_cpp", "ollama", "strata", "comfyui", "littlebit", "demo"},
+    MACOS: {"llama_cpp", "ollama", "mlx", "strata", "comfyui", "littlebit", "demo"},
+    WINDOWS: {"llama_cpp", "ollama", "strata", "comfyui", "littlebit", "demo"},
     ANDROID: {"android", "llama_cpp", "ollama", "demo"},
     IOS: {"mlx", "ollama", "demo"},
 }

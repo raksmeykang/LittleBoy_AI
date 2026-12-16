@@ -970,7 +970,9 @@ function renderInstalled() {
       }
     });
     const media = isMediaItem(model);
-    const unsupported = (model.engine || "").toLowerCase() === "demo" || ((model.fmt || "").toLowerCase() === "safetensors" && !["llama_cpp","mlx","ollama","strata","android"].includes((model.engine||"").toLowerCase()));
+    const looksLittleBit = /littlebit|sub-1-bit/i.test(String(model.name || "") + " " + String((model.tags||[]).join(" ")));
+    const unsupported = ((model.engine || "").toLowerCase() === "demo" && !(looksLittleBit && (model.fmt||"").toLowerCase()==="safetensors"))
+      || ((model.fmt || "").toLowerCase() === "safetensors" && !looksLittleBit && !["llama_cpp","mlx","ollama","strata","android","littlebit"].includes((model.engine||"").toLowerCase()));
     loadBtn.disabled = media || !model.exists || loaded?.state === "loading" || loaded?.state === "streaming" || (loaded?.state === "loaded" && !loaded?.error);
     loadBtn.title = media ? "Load is for LLM models" : !model.exists ? "Model file missing" : unsupported && !loaded?.error ? "This model has no real loader engine configured (demo/setup-only)" : loaded?.state === "loaded" ? "Model is already loaded" : loaded?.state === "loading" ? "Model is loading" : "Load this model into memory now";
     actions.appendChild(loadBtn);

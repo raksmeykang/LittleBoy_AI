@@ -11,6 +11,7 @@ from .android import AndroidEngine
 from .base import ChatMessage, Engine, EngineContext, EngineUnavailable, GenerationParams, to_chat_messages
 from .comfyui import ComfyUIEngine
 from .demo import DemoEngine
+from .littlebit import LittleBitEngine
 from .llama_cpp import LlamaCppEngine
 from .mlx import MlxEngine
 from .ollama import OllamaEngine
@@ -20,7 +21,7 @@ ENGINES: dict[str, Engine] = {
     engine.name: engine
     for engine in (
         LlamaCppEngine(), OllamaEngine(), MlxEngine(), AndroidEngine(), StrataEngine(),
-        ComfyUIEngine(), DemoEngine(),
+        LittleBitEngine(), ComfyUIEngine(), DemoEngine(),
     )
 }
 
@@ -54,15 +55,25 @@ def select_engine(
         return ENGINES["comfyui"]
 
     preferred = (ctx.engine or "").lower()
+    fmt = (ctx.fmt or "").lower()
+    text = f"{ctx.model_name} {ctx.model_path}".lower()
+    looks_littlebit = "littlebit" in text or "sub-1-bit" in text
+    # Don't let stale "demo" preference block real LittleBit loader selection.
+    if preferred == "demo" and fmt == "safetensors" and looks_littlebit:
+        preferred = "littlebit"
     if preferred in ENGINES and preferred != "auto" and usable(preferred):
         return ENGINES[preferred]
 
-    fmt = (ctx.fmt or "").lower()
     llama_ok = usable("llama_cpp")
     ollama_ok = usable("ollama")
     mlx_ok = usable("mlx")
     android_ok = usable("android")
     strata_ok = usable("strata")
+    littlebit_ok = usable("littlebit")
+
+    # LittleBit custom safetensors (e.g. Haverbex conversions) need the custom loader.
+    if fmt == "safetensors" and looks_littlebit and (allowed is None or "littlebit" in allowed):
+        return ENGINES["littlebit"]
 
     # Strata packs are only meaningful to a running Strata server.
     if fmt == "strata" and strata_ok:
@@ -80,6 +91,8 @@ def select_engine(
     if fmt == "mlx" and mlx_ok:
         return ENGINES["mlx"]
     if fmt == "safetensors":
+        if looks_littlebit and (allowed is None or "littlebit" in allowed):
+            return ENGINES["littlebit"]
         return ENGINES["demo"]
     # A reachable Strata server can serve custom packs that llama.cpp cannot.
     if strata_ok and (ctx.model_path or ctx.model_name):
