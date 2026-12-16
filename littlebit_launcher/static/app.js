@@ -167,6 +167,77 @@ function formatContent(text) {
   return safe;
 }
 
+function recommendResources(item) {
+  const fmt = String(item.fmt || "").toLowerCase();
+  const engine = String(item.engine || "").toLowerCase();
+  const tags = Array.isArray(item.tags) ? item.tags.map((t) => String(t).toLowerCase()) : [];
+  const name = String(item.name || "").toLowerCase();
+  const size = Number(item.size_gb) || 0;
+  const isComfy = fmt === "comfyui" || engine === "comfyui" || tags.includes("comfyui") || Boolean(item.comfy_folder);
+  const isStrata = fmt === "strata" || engine === "strata" || tags.includes("strata");
+  const isMlx = fmt === "mlx" || engine === "mlx" || tags.includes("mlx");
+  const isLittleBit = tags.includes("littlebit") || tags.includes("sub-1-bit") || name.includes("littlebit");
+
+  let ram = 4;
+  let vram = 0;
+  let gpu = "Optional";
+  let note = "CPU works";
+
+  if (isComfy) {
+    const folder = String(item.comfy_folder || "").toLowerCase();
+    if (["checkpoints", "diffusion_models", "unet"].includes(folder)) {
+      ram = Math.max(12, Math.ceil(size * 2.2) + 4);
+      vram = Math.max(8, Math.ceil(size * 1.1));
+      gpu = "Recommended";
+      note = "Image generation";
+    } else if (["loras", "controlnet", "clip", "text_encoders", "vae", "clip_vision"].includes(folder)) {
+      ram = Math.max(8, Math.ceil(size * 2) + 4);
+      vram = Math.max(4, Math.ceil(size));
+      gpu = "Helpful";
+      note = "Companion model";
+    } else {
+      ram = Math.max(8, Math.ceil(size * 2) + 4);
+      vram = Math.max(4, Math.ceil(size));
+      gpu = "Optional";
+      note = "Media model";
+    }
+  } else if (isStrata) {
+    ram = Math.max(8, Math.ceil(size * 1.2) + 2);
+    vram = Math.max(0, Math.ceil(size * 0.8));
+    gpu = vram >= 8 ? "Recommended" : "Optional";
+    note = "Strata engine";
+  } else if (isMlx) {
+    ram = Math.max(8, Math.ceil(size * 1.25) + 4);
+    vram = 0;
+    gpu = "Apple GPU/Metal";
+    note = "Unified memory";
+  } else if (isLittleBit) {
+    ram = Math.max(8, Math.ceil(size * 1.15) + 4);
+    vram = Math.max(0, Math.ceil(size * 0.7));
+    gpu = size >= 8 ? "Recommended" : "Optional";
+    note = "Low-bit/experimental";
+  } else if (fmt === "gguf" || engine === "llama_cpp") {
+    ram = Math.max(4, Math.ceil(size * 1.2) + 2);
+    vram = Math.max(0, Math.ceil(size * 0.9));
+    gpu = size >= 6 ? "Recommended" : "Optional";
+    note = "llama.cpp";
+  } else {
+    ram = Math.max(8, Math.ceil(size * 1.3) + 4);
+    vram = Math.max(0, Math.ceil(size));
+    gpu = size >= 4 ? "Recommended" : "Optional";
+    note = engine || fmt || "model";
+  }
+
+  return { ram, vram, gpu, note, isMlx, isComfy };
+}
+
+function formatRecommendation(item) {
+  const rec = recommendResources(item);
+  const ram = rec.isMlx ? `${rec.ram} GB unified` : `${rec.ram} GB RAM`;
+  const gpu = rec.isMlx ? "Metal" : rec.vram > 0 ? `${rec.gpu} · ${rec.vram} GB VRAM` : rec.gpu;
+  return { ...rec, ram, gpuLabel: gpu, text: `${ram} · ${gpu}` };
+}
+
 function fmtBytes(bytes) {
   if (!bytes) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -493,7 +564,8 @@ function renderChatModelOptions() {
   state.models.filter((model) => !isMediaItem(model)).forEach((model) => {
     const option = document.createElement("option");
     option.value = model.id;
-    option.textContent = `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""}`;
+    const rec = formatRecommendation(model);
+    option.textContent = `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""} · ${rec.ram}`;
     select.appendChild(option);
   });
   (state.hardware?.sidecar?.models || []).forEach((name) => {
@@ -779,8 +851,10 @@ function renderLoadedModels() {
     row.className = `row${active ? " selected" : ""}`;
     const main = document.createElement("div");
     main.className = "row-main";
+    const rec = formatRecommendation(model);
     main.innerHTML = `<div class="row-title">${model.state === "loading" ? '<span class="spinner" aria-hidden="true"></span>' : ""}${statusBadge(model.state)} ${escapeHtml(model.name)}</div>
-      <div class="row-sub">${escapeHtml(model.engine_label || model.engine)} · ${escapeHtml(model.model_ref || "")} · ${model.chunks || 0} chunk(s)${model.error ? ` · ${escapeHtml(model.error)}` : ""}</div>`;
+      <div class="row-sub">${escapeHtml(model.engine_label || model.engine)} · ${escapeHtml(model.model_ref || "")} · ${model.chunks || 0} chunk(s)${model.error ? ` · ${escapeHtml(model.error)}` : ""}</div>
+      <div class="muted small">Recommended: ${escapeHtml(rec.text)}</div>`;
     const actions = document.createElement("div");
     actions.className = "row-actions";
     const unload = makeButton("Unload", "danger", async () => {
@@ -823,8 +897,10 @@ function renderInstalled() {
     main.className = "row-main";
     const fileCount = Array.isArray(model.files) ? model.files.length : 0;
     const fileNote = fileCount > 1 ? ` · ${fileCount} files` : "";
+    const rec = formatRecommendation(model);
     main.innerHTML = `<div class="row-title">${escapeHtml(model.name)}</div>
-      <div class="row-sub">${escapeHtml(model.fmt)} · ${model.size_gb || 0} GB${fileNote} · ${escapeHtml(model.repo_id || model.source)} ${model.exists ? "" : "· FILE MISSING"}</div>`;
+      <div class="row-sub">${escapeHtml(model.fmt)} · ${model.size_gb || 0} GB${fileNote} · ${escapeHtml(model.repo_id || model.source)} ${model.exists ? "" : "· FILE MISSING"}</div>
+      <div class="muted small">Recommended: ${escapeHtml(rec.text)}</div>`;
     const actions = document.createElement("div");
     actions.className = "row-actions";
     actions.appendChild(makeButton(model.id === state.settings.default_model ? "Active" : "Select", "ghost", async () => {
@@ -922,7 +998,8 @@ function renderCatalog() {
         <span class="tag">${escapeHtml(item.fmt)}</span>
         <span class="tag">~${item.size_gb} GB</span>
         ${item.tags.slice(0, 2).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join("")}
-      </div>`;
+      </div>
+      <div class="muted small" style="margin-top:8px">Recommended: ${escapeHtml(formatRecommendation(item).text)}</div>`;
     const button = makeButton(item.installed ? "Installed" : "Download", item.installed ? "ghost" : "primary", async () => {
       if (item.installed) { toast("Already installed", "ok"); return; }
       try {
