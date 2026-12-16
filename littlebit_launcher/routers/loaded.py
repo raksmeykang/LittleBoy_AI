@@ -72,49 +72,36 @@ def _estimate_seconds(model: Any, engine_name: str) -> float:
 def _load_worker(request: Request, key: str, ctx: EngineContext, engine: Any, model: Any) -> None:
     manager = request.app.state.loaded_models
     settings = request.app.state.settings
-    estimate = _estimate_seconds(model, engine.name)
-    started = __import__("time").time()
-
-    def bump_loading() -> None:
-        while True:
-            __import__("time").sleep(0.4)
-            entry = manager.get(key)
-            if not entry or entry.state != "loading":
-                return
-            elapsed = __import__("time").time() - started
-            pct = min(90.0, 20.0 + (elapsed / estimate) * 70.0)
-            manager.progress(key, percent=pct, message=f"Loading into memory… {int(elapsed)}s")
 
     try:
-        manager.progress(key, percent=10.0, message=f"Preparing {engine.label}…")
+        manager.progress(key, percent=0.0, message=f"Preparing {engine.label}…")
         if engine.name == "llama_cpp":
             from ..engines.llama_cpp import load_model
-            manager.progress(key, percent=20.0, message="Loading GGUF into memory…")
-            ticker = threading.Thread(target=bump_loading, daemon=True)
-            ticker.start()
+            manager.progress(key, percent=-1, message="Loading GGUF into memory… (real load in progress)")
             with request.app.state.generation_lock:
                 load_model(ctx)
+            manager.progress(key, percent=100.0, message="Model loaded into memory")
         elif engine.name == "mlx":
             from ..engines.mlx import load_model
-            manager.progress(key, percent=20.0, message="Loading MLX model into memory…")
-            ticker = threading.Thread(target=bump_loading, daemon=True)
-            ticker.start()
+            manager.progress(key, percent=-1, message="Loading MLX model into memory… (real load in progress)")
             with request.app.state.generation_lock:
                 load_model(ctx)
+            manager.progress(key, percent=100.0, message="Model loaded into memory")
         elif engine.name == "ollama":
             from ..engines.ollama import warm_model
-            manager.progress(key, percent=20.0, message="Warming Ollama model…")
-            ticker = threading.Thread(target=bump_loading, daemon=True)
-            ticker.start()
+            manager.progress(key, percent=-1, message="Warming Ollama model…")
             warm_model(settings, ctx.ollama_name or ctx.model_name or ctx.model_path)
+            manager.progress(key, percent=100.0, message="Ollama model warmed")
         elif engine.name in {"strata", "android"}:
-            manager.progress(key, percent=40.0, message=f"Checking {engine.label}…")
+            manager.progress(key, percent=-1, message=f"Checking {engine.label} connection…")
             available, detail = engine.is_available(settings)
             if not available:
                 raise EngineUnavailable(detail)
-            manager.progress(key, percent=90.0, message=detail)
+            manager.progress(key, percent=100.0, message=f"Remote engine ready: {detail}")
+        elif engine.name == "demo":
+            manager.progress(key, percent=100.0, message="Demo mode (no model loaded)")
         else:
-            manager.progress(key, percent=90.0, message="No local preload needed")
+            raise EngineUnavailable(f"Manual load is not supported for engine '{engine.name}'")
         manager.finish(key)
     except Exception as exc:  # noqa: BLE001
         manager.finish(key, error=f"{type(exc).__name__}: {exc}")

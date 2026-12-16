@@ -866,10 +866,12 @@ function renderLoadedModels() {
     const main = document.createElement("div");
     main.className = "row-main";
     const rec = formatRecommendation(model);
-    const pct = Math.max(0, Math.min(100, Number(model.progress) || (model.state === "loaded" ? 100 : 0)));
-    const progress = (model.state === "loading" || model.state === "streaming" || model.progress)
-      ? `<div class="row-sub muted small">${escapeHtml(model.message || (model.state === "loading" ? "Loading…" : ""))}${model.state === "loading" ? ` · ${Math.round(pct)}%` : ""}</div>
-         <div class="progress"><span style="width:${pct}%"></span></div>`
+    const rawPct = Number(model.progress);
+    const indeterminate = model.state === "loading" && (!Number.isFinite(rawPct) || rawPct < 0);
+    const pct = indeterminate ? 100 : Math.max(0, Math.min(100, Number.isFinite(rawPct) ? rawPct : (model.state === "loaded" ? 100 : 0)));
+    const progress = (model.state === "loading" || model.state === "streaming" || model.progress || model.message)
+      ? `<div class="row-sub muted small">${escapeHtml(model.message || (model.state === "loading" ? "Loading…" : ""))}${model.state === "loading" && !indeterminate ? ` · ${Math.round(pct)}%` : ""}</div>
+         <div class="progress${indeterminate ? " indeterminate" : ""}"><span style="width:${pct}%"></span></div>`
       : "";
     main.innerHTML = `<div class="row-title">${model.state === "loading" ? '<span class="spinner" aria-hidden="true"></span>' : ""}${statusBadge(model.state)} ${escapeHtml(model.name)}</div>
       <div class="row-sub">${escapeHtml(model.engine_label || model.engine)} · ${escapeHtml(model.model_ref || "")} · ${model.chunks || 0} chunk(s)${model.error ? ` · ${escapeHtml(model.error)}` : ""}</div>
@@ -929,10 +931,12 @@ function renderInstalled() {
     const fileNote = fileCount > 1 ? ` · ${fileCount} files` : "";
     const rec = formatRecommendation(model);
     const loaded = loadedEntryForModel(model);
-    const pct = Math.max(0, Math.min(100, Number(loaded?.progress) || (loaded?.state === "loaded" ? 100 : 0)));
+    const rawPct = Number(loaded?.progress);
+    const indeterminate = loaded?.state === "loading" && (!Number.isFinite(rawPct) || rawPct < 0);
+    const pct = indeterminate ? 100 : Math.max(0, Math.min(100, Number.isFinite(rawPct) ? rawPct : (loaded?.state === "loaded" ? 100 : 0)));
     const loadInfo = loaded
-      ? `<div class="row-sub">${statusBadge(loaded.state)} ${escapeHtml(loaded.message || (loaded.state === "loading" ? "Loading…" : "Ready"))}${loaded.state === "loading" ? ` · ${Math.round(pct)}%` : ""}</div>
-         <div class="progress"><span style="width:${pct}%"></span></div>`
+      ? `<div class="row-sub">${statusBadge(loaded.state)} ${escapeHtml(loaded.message || (loaded.state === "loading" ? "Loading…" : "Ready"))}${loaded.state === "loading" && !indeterminate ? ` · ${Math.round(pct)}%` : ""}</div>
+         <div class="progress${indeterminate ? " indeterminate" : ""}"><span style="width:${pct}%"></span></div>`
       : "";
     main.innerHTML = `<div class="row-title">${escapeHtml(model.name)}</div>
       <div class="row-sub">${escapeHtml(model.fmt)} · ${model.size_gb || 0} GB${fileNote} · ${escapeHtml(model.repo_id || model.source)} ${model.exists ? "" : "· FILE MISSING"}</div>

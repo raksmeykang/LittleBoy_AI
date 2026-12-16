@@ -98,8 +98,8 @@ class LoadedModels:
             entry.state = "loading"
             entry.chunks = 0
             entry.error = ""
-            entry.progress = 5.0
-            entry.message = "Preparing model load…"
+            entry.progress = 0.0
+            entry.message = "Starting model load…"
             entry.started_at = now
             entry.last_used = now
             self._current = key
@@ -111,7 +111,11 @@ class LoadedModels:
             if not entry:
                 return
             if percent is not None:
-                entry.progress = max(entry.progress, min(100.0, float(percent)))
+                value = float(percent)
+                if value < 0:
+                    entry.progress = -1.0
+                else:
+                    entry.progress = max(entry.progress, min(100.0, value))
             if message:
                 entry.message = message
             entry.last_used = time.time()
@@ -138,11 +142,15 @@ class LoadedModels:
             if entry:
                 entry.state = "failed" if error else "loaded"
                 entry.error = error
-                entry.progress = 100.0 if not error else entry.progress
-                entry.message = error or "Model ready"
+                if error:
+                    entry.message = error
+                else:
+                    entry.progress = 100.0
+                    if not entry.message or entry.message == "Starting model load…":
+                        entry.message = "Model ready"
                 entry.last_used = time.time()
             if self._current == key:
-                self._current = ""
+                self._current = """
 
     def get(self, key: str) -> LoadedModel | None:
         with self._lock:
