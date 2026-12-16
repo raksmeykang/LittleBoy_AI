@@ -531,38 +531,89 @@ fn is_kiri_engine(engine: &Engine) -> bool {
     engine.context.as_deref() == Some("kiri") || engine.program.contains("kiri")
 }
 
+fn kiri_engine_running(kiri: &Path) -> bool {
+    if let Ok(output) = Command::new(kiri).args(["engine", "status", "--json"]).output() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        if text.contains("\"state\":\"running\"") || text.contains("\"awake\":true") {
+            return true;
+        }
+    }
+    false
+}
+
+fn run_kiri_command(kiri: &Path, args: &[&str]) -> (bool, String) {
+    match Command::new(kiri).args(args).output() {
+        Ok(output) => {
+            let mut msg = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if !err.is_empty() {
+                if !msg.is_empty() { msg.push_str(" | "); }
+                msg.push_str(&err);
+            }
+            (output.status.success(), msg)
+        }
+        Err(err) => (false, err.to_string()),
+    }
+}
+
 fn ensure_kiri_running(engine: &Engine) -> bool {
     if !is_kiri_engine(engine) {
         return false;
     }
     let Some(kiri) = find_in_path("kiri") else {
+        note("kiri CLI not found; cannot auto-start Kiri engine");
         return false;
     };
+
     note("checking Kiri service...");
-    let _ = Command::new(&kiri)
-        .args(["engine", "status"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    note("starting Kiri engine...");
-    let started = Command::new(&kiri)
-        .args(["engine", "start"])
-        .status()
-        .or_else(|_| Command::new(&kiri).arg("start").status())
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !started {
-        note("kiri engine start command returned non-zero; waiting for engine anyway...");
+    if kiri_engine_running(&kiri) || engine.reachable() {
+        note("Kiri engine is already running");
+        return true;
     }
+
+    note("starting Kiri engine...");
+    let (ok, msg) = run_kiri_command(&kiri, &["engine", "start"]);
+    if !msg.is_empty() {
+        for line in msg.lines().take(3) {
+            let line = line.trim();
+            if !line.is_empty() {
+                note(&format!("kiri: {line}"));
+            }
+        }
+    }
+    if !ok {
+        note("kiri engine start failed; trying 'kiri start'...");
+        let (ok2, msg2) = run_kiri_command(&kiri, &["start"]);
+        if !msg2.is_empty() {
+            for line in msg2.lines().take(2) {
+                let line = line.trim();
+                if !line.is_empty() {
+                    note(&format!("kiri: {line}"));
+                }
+            }
+        }
+        if !ok2 && !engine.reachable() {
+            note("could not auto-start Kiri; open Kiri app or run 'kiri engine start'");
+        }
+    }
+
     let deadline = Instant::now() + Duration::from_secs(90);
     while Instant::now() < deadline {
-        if engine.reachable() {
-            note("Kiri engine is ready");
-            return true;
+        if engine.reachable() || kiri_engine_running(&kiri) {
+            // give docker socket a moment to become usable
+            if engine.reachable() {
+                note("Kiri engine is ready");
+                return true;
+            }
         }
         std::thread::sleep(Duration::from_millis(1000));
     }
-    engine.reachable()
+    if engine.reachable() {
+        note("Kiri engine is ready");
+        return true;
+    }
+    note("Kiri engine did not become reachable (is Kiri installed/running?)");
+    false
 }
 
 fn start(root: &Path, engine: &Engine, options: &Options, url: &str) -> i32 {
