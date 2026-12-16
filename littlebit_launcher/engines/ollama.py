@@ -63,6 +63,19 @@ class OllamaEngine(Engine):
             raise EngineUnavailable(f"Ollama request failed: {exc}") from exc
 
 
+def warm_model(settings: Settings, model: str) -> bool:
+    """Ask Ollama to load a model into memory without generating output."""
+    if not model:
+        return False
+    with httpx.Client(timeout=httpx.Timeout(10.0, read=120.0)) as client:
+        response = client.post(
+            f"{_host(settings)}/api/chat",
+            json={"model": model, "messages": [{"role": "user", "content": "ping"}], "stream": False, "options": {"num_predict": 1}},
+        )
+        response.raise_for_status()
+    return True
+
+
 def unload_model(settings: Settings, model: str) -> bool:
     """Ask an Ollama-compatible server to release a model immediately."""
     if not model:

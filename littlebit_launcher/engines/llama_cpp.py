@@ -49,6 +49,9 @@ class LlamaCppEngine(Engine):
             _cache[key] = llm
             return llm
 
+    def load(self, ctx: EngineContext) -> None:
+        self._model(ctx)
+
     def stream(self, ctx: EngineContext, messages: list[ChatMessage], params: GenerationParams) -> Iterator[str]:
         llm = self._model(ctx)
         payload = [{"role": m.role, "content": m.content} for m in messages]
@@ -70,6 +73,10 @@ class LlamaCppEngine(Engine):
                     yield text
         except Exception as exc:  # noqa: BLE001
             raise EngineUnavailable(f"llama.cpp inference failed: {exc}") from exc
+
+
+def load_model(ctx: EngineContext) -> None:
+    LlamaCppEngine().load(ctx)
 
 
 def unload(model_path: str = "") -> int:

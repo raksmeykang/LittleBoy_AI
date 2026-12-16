@@ -37,6 +37,8 @@ class LoadedModel:
     started_at: float = field(default_factory=time.time)
     last_used: float = field(default_factory=time.time)
     error: str = ""
+    progress: float = 0.0
+    message: str = ""
 
     def public(self) -> dict[str, Any]:
         return {
@@ -52,6 +54,8 @@ class LoadedModel:
             "started_at": _stamp(self.started_at),
             "last_used": _stamp(self.last_used),
             "error": self.error,
+            "progress": round(self.progress, 1),
+            "message": self.message,
         }
 
 
@@ -94,16 +98,31 @@ class LoadedModels:
             entry.state = "loading"
             entry.chunks = 0
             entry.error = ""
+            entry.progress = 5.0
+            entry.message = "Preparing model load…"
             entry.started_at = now
             entry.last_used = now
             self._current = key
         return key
+
+    def progress(self, key: str, percent: float | None = None, message: str = "") -> None:
+        with self._lock:
+            entry = self._models.get(key)
+            if not entry:
+                return
+            if percent is not None:
+                entry.progress = max(entry.progress, min(100.0, float(percent)))
+            if message:
+                entry.message = message
+            entry.last_used = time.time()
 
     def streaming(self, key: str) -> None:
         with self._lock:
             entry = self._models.get(key)
             if entry:
                 entry.state = "streaming"
+                entry.progress = max(entry.progress, 95.0)
+                entry.message = "Streaming response…"
                 entry.last_used = time.time()
 
     def chunk(self, key: str) -> None:
@@ -119,6 +138,8 @@ class LoadedModels:
             if entry:
                 entry.state = "failed" if error else "loaded"
                 entry.error = error
+                entry.progress = 100.0 if not error else entry.progress
+                entry.message = error or "Model ready"
                 entry.last_used = time.time()
             if self._current == key:
                 self._current = ""
@@ -126,6 +147,24 @@ class LoadedModels:
     def get(self, key: str) -> LoadedModel | None:
         with self._lock:
             return self._models.get(key)
+
+    def find_by_model_path(self, model_path: str) -> LoadedModel | None:
+        if not model_path:
+            return None
+        with self._lock:
+            for entry in self._models.values():
+                if entry.model_path == model_path:
+                    return entry
+        return None
+
+    def find_by_ref(self, engine: str, ref: str) -> LoadedModel | None:
+        if not ref:
+            return None
+        with self._lock:
+            for entry in self._models.values():
+                if entry.engine == engine and entry.model_ref == ref:
+                    return entry
+        return None
 
     def remove(self, key: str) -> LoadedModel | None:
         with self._lock:

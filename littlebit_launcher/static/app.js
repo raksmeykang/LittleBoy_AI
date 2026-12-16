@@ -533,6 +533,8 @@ async function poll() {
     markBackendOnline();
     $("#status-text").textContent = `${health.platform} · ${health.model_count ?? state.models.length} model(s)`;
     await refreshLoaded();
+    const loading = (state.loaded?.models || []).some((m) => m.state === "loading");
+    if (loading) startLoadedPolling();
     const { base } = currentView();
     if (base === "models") {
       const [models, downloads] = await Promise.all([api("/api/models"), api("/api/downloads")]);
@@ -543,6 +545,8 @@ async function poll() {
       renderCatalog();
       renderChatModelOptions();
       applyPageFilters();
+    } else if ((state.loaded?.models || []).some((m) => m.state === "loading")) {
+      renderInstalled();
     } else if (base === "comfyui") {
       await refreshComfy();
     } else if (base === "train") {
@@ -851,7 +855,7 @@ function renderLoadedModels() {
   const models = (state.loaded?.models || []).filter((model) => !isMediaItem(model));
   $("#loaded-count").textContent = models.length;
   if (!models.length) {
-    list.innerHTML = `<p class="muted small">No models loaded yet. Send a chat message to load the selected model.</p>`;
+    list.innerHTML = `<p class="muted small">No models loaded yet. Use <strong>Load</strong> on an installed model, or send a chat message.</p>`;
     return;
   }
   list.innerHTML = "";
@@ -862,8 +866,14 @@ function renderLoadedModels() {
     const main = document.createElement("div");
     main.className = "row-main";
     const rec = formatRecommendation(model);
+    const pct = Math.max(0, Math.min(100, Number(model.progress) || (model.state === "loaded" ? 100 : 0)));
+    const progress = (model.state === "loading" || model.state === "streaming" || model.progress)
+      ? `<div class="row-sub muted small">${escapeHtml(model.message || (model.state === "loading" ? "Loading…" : ""))}${model.state === "loading" ? ` · ${Math.round(pct)}%` : ""}</div>
+         <div class="progress"><span style="width:${pct}%"></span></div>`
+      : "";
     main.innerHTML = `<div class="row-title">${model.state === "loading" ? '<span class="spinner" aria-hidden="true"></span>' : ""}${statusBadge(model.state)} ${escapeHtml(model.name)}</div>
       <div class="row-sub">${escapeHtml(model.engine_label || model.engine)} · ${escapeHtml(model.model_ref || "")} · ${model.chunks || 0} chunk(s)${model.error ? ` · ${escapeHtml(model.error)}` : ""}</div>
+      ${progress}
       <div class="muted small">Recommended: ${escapeHtml(rec.text)}</div>`;
     const actions = document.createElement("div");
     actions.className = "row-actions";
@@ -881,6 +891,16 @@ function renderLoadedModels() {
     row.append(main, actions);
     list.appendChild(row);
   });
+}
+
+function loadedEntryForModel(model) {
+  const loaded = state.loaded?.models || [];
+  return loaded.find((entry) => {
+    if (!entry || isMediaItem(entry)) return false;
+    if (model.path && entry.model_path && entry.model_path === model.path) return true;
+    const ref = entry.model_ref || "";
+    return ref === model.id || ref === model.name || ref === model.ollama_name;
+  }) || null;
 }
 
 function renderInstalled() {
@@ -908,9 +928,16 @@ function renderInstalled() {
     const fileCount = Array.isArray(model.files) ? model.files.length : 0;
     const fileNote = fileCount > 1 ? ` · ${fileCount} files` : "";
     const rec = formatRecommendation(model);
+    const loaded = loadedEntryForModel(model);
+    const pct = Math.max(0, Math.min(100, Number(loaded?.progress) || (loaded?.state === "loaded" ? 100 : 0)));
+    const loadInfo = loaded
+      ? `<div class="row-sub">${statusBadge(loaded.state)} ${escapeHtml(loaded.message || (loaded.state === "loading" ? "Loading…" : "Ready"))}${loaded.state === "loading" ? ` · ${Math.round(pct)}%` : ""}</div>
+         <div class="progress"><span style="width:${pct}%"></span></div>`
+      : "";
     main.innerHTML = `<div class="row-title">${escapeHtml(model.name)}</div>
       <div class="row-sub">${escapeHtml(model.fmt)} · ${model.size_gb || 0} GB${fileNote} · ${escapeHtml(model.repo_id || model.source)} ${model.exists ? "" : "· FILE MISSING"}</div>
-      <div class="muted small">Recommended: ${escapeHtml(rec.text)}</div>`;
+      <div class="muted small">Recommended: ${escapeHtml(rec.text)}</div>
+      ${loadInfo}`;
     const actions = document.createElement("div");
     actions.className = "row-actions";
     actions.appendChild(makeButton(model.id === state.settings.default_model ? "Active" : "Select", "ghost", async () => {
@@ -924,6 +951,24 @@ function renderInstalled() {
         renderInstalled(); renderChatModelOptions(); toast("Default model updated", "ok");
       } catch (err) { toast(err.message, "error"); }
     }));
+    const loadBtn = makeButton(loaded?.state === "loading" ? "Loading…" : loaded?.state === "loaded" ? "Loaded" : "Load", loaded?.state === "loaded" ? "ghost" : "primary", async () => {
+      try {
+        loadBtn.disabled = true;
+        loadBtn.textContent = "Loading…";
+        await api("/api/loaded-models/load", { method: "POST", body: { model: model.id } });
+        toast(`Loading ${model.name}…`, "ok");
+        await refreshLoaded();
+        startLoadedPolling();
+      } catch (err) {
+        toast(err.message, "error");
+        loadBtn.disabled = false;
+        loadBtn.textContent = "Load";
+      }
+    });
+    const media = isMediaItem(model);
+    loadBtn.disabled = media || !model.exists || loaded?.state === "loading" || loaded?.state === "streaming" || loaded?.state === "loaded";
+    loadBtn.title = media ? "Load is for LLM models" : !model.exists ? "Model file missing" : loaded?.state === "loaded" ? "Model is already loaded" : loaded?.state === "loading" ? "Model is loading" : "Load this model into memory now";
+    actions.appendChild(loadBtn);
     if (["strata", "gguf"].includes(model.fmt)) {
       actions.appendChild(makeButton("Launch in Strata", "ghost", async () => {
         try {

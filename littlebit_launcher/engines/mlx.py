@@ -42,6 +42,12 @@ class MlxEngine(Engine):
             _cache[source] = loaded
             return loaded
 
+    def load(self, ctx: EngineContext) -> None:
+        source = ctx.model_path or ctx.model_name
+        if not source:
+            raise EngineUnavailable("No MLX model selected.")
+        self._load(source)
+
     def stream(self, ctx: EngineContext, messages: list[ChatMessage], params: GenerationParams) -> Iterator[str]:
         source = ctx.model_path or ctx.model_name
         if not source:
@@ -72,6 +78,10 @@ class MlxEngine(Engine):
             raise
         except Exception as exc:  # noqa: BLE001
             raise EngineUnavailable(f"MLX inference failed: {exc}") from exc
+
+
+def load_model(ctx: EngineContext) -> None:
+    MlxEngine().load(ctx)
 
 
 def unload(source: str = "") -> int:
