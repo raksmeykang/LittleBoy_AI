@@ -22,6 +22,46 @@ from ..config import Settings, training_dir
 from .base import ChatMessage, Engine, EngineContext, EngineUnavailable, GenerationParams
 
 LITTLEBIT_REPO = "https://github.com/SamsungLabs/LittleBit.git"
+
+_QUANT_SUFFIXES = {"U", "V", "u1", "u2", "v1", "v2", "U_R", "V_R", "u1_R", "u2_R", "v1_R", "v2_R"}
+
+
+def _scan_checkpoint(model_dir: Path) -> tuple[set[str], bool]:
+    """Read safetensors headers to find which modules are quantized and key prefix style."""
+    from safetensors import safe_open  # type: ignore
+
+    quant_names: set[str] = set()
+    language_model_prefix = False
+    for shard in sorted(model_dir.glob("model-*.safetensors")):
+        try:
+            with safe_open(shard, framework="pt", device="cpu") as f:
+                for k in f.keys():
+                    if k.startswith("model.language_model."):
+                        language_model_prefix = True
+                    base = k
+                    for suf in ("_packed", "_shape"):
+                        if base.endswith(suf):
+                            base = base[: -len(suf)]
+                    if base.startswith("model.language_model."):
+                        base = "model." + base[len("model.language_model."):]
+                    parent, _, last = base.rpartition(".")
+                    if last in _QUANT_SUFFIXES:
+                        quant_names.add(parent)
+        except Exception:  # noqa: BLE001
+            continue
+    return quant_names, language_model_prefix
+
+
+def _remap_state_dict(state_dict: dict[str, Any]) -> dict[str, Any]:
+    remapped: dict[str, Any] = {}
+    for k, v in state_dict.items():
+        if k.startswith("model.visual."):
+            continue
+        if k.startswith("model.language_model."):
+            k = "model." + k[len("model.language_model."):]
+        remapped[k] = v
+    return remapped
+
 _cache: dict[str, dict[str, Any]] = {}
 _cache_lock = threading.Lock()
 
@@ -120,166 +160,154 @@ class LittleBitEngine(Engine):
                 return cached
 
         if not _has_torch():
-            raise EngineUnavailable(
-                "Cannot load LittleBit model: PyTorch is not installed in this runtime."
-            )
-        try:
-            import torch  # type: ignore
-        except Exception as exc:  # noqa: BLE001
-            raise EngineUnavailable(f"PyTorch import failed: {exc}") from exc
+            raise EngineUnavailable("Cannot load LittleBit model: PyTorch is not installed in this runtime.")
+        import torch  # type: ignore
 
         repo = _ensure_repo(ctx.settings)
         _ensure_import_path(repo)
         model_dir = Path(ctx.model_path).parent
+        dtype = getattr(torch, "bfloat16", torch.float16)
 
-        # Ensure common deps used by loader/model code.
-        missing = [m for m in ("transformers", "safetensors") if importlib.util.find_spec(m) is None]
-        if missing:
-            raise EngineUnavailable(f"Missing Python dependencies for LittleBit loader: {', '.join(missing)}")
+        missing_deps = [m for m in ("transformers", "safetensors") if importlib.util.find_spec(m) is None]
+        if missing_deps:
+            raise EngineUnavailable(f"Missing Python dependencies for LittleBit loader: {', '.join(missing_deps)}")
 
         quant_args = _load_quant_args(model_dir)
+        if not getattr(quant_args, "model_id", None):
+            setattr(quant_args, "model_id", str(model_dir))
+
+        from transformers import AutoConfig, AutoTokenizer  # type: ignore
+        config = AutoConfig.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
+        text_cfg = getattr(config, "text_config", config)
+        if not hasattr(config, "max_position_embeddings") and hasattr(text_cfg, "max_position_embeddings"):
+            setattr(config, "max_position_embeddings", text_cfg.max_position_embeddings)
+        try:
+            tokenizer = AutoTokenizer.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
+        except Exception:  # noqa: BLE001
+            tokenizer = None
+
+        quant_names, _ = _scan_checkpoint(model_dir)
         errors: list[str] = []
         model = None
-        tokenizer = None
 
-        # Primary path: SamsungLabs LittleBit quant_util loader.
+        # Preferred path: build the text model, patch only modules that are really
+        # quantized in this checkpoint, remap checkpoint keys and load.
         try:
-            from transformers import AutoConfig, AutoTokenizer  # type: ignore
-            tokenizer = AutoTokenizer.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
-            config = AutoConfig.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
-            # Qwen3.5 nested configs can trip loaders expecting max_position_embeddings at top level.
-            if not hasattr(config, "max_position_embeddings"):
-                text_cfg = getattr(config, "text_config", None)
-                mpe = getattr(text_cfg, "max_position_embeddings", None) if text_cfg is not None else None
-                if mpe is not None:
-                    setattr(config, "max_position_embeddings", mpe)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"tokenizer/config: {exc}")
-            config = None
+            import contextlib
+            import io
+            from transformers import AutoModelForCausalLM  # type: ignore
+            from quantization.utils import quant_util as qu  # type: ignore
+            from quantization.utils.quant_util import get_quant_func_and_mod  # type: ignore
 
-        try:
-            from quantization.utils.quant_util import load_quantized_model  # type: ignore
-            # Patch Qwen3.5 nested config attrs expected by LittleBit loader.
-            if config is not None and not hasattr(config, "max_position_embeddings"):
-                text_cfg = getattr(config, "text_config", None)
-                mpe = getattr(text_cfg, "max_position_embeddings", None) if text_cfg is not None else None
-                if mpe is not None:
-                    setattr(config, "max_position_embeddings", mpe)
-            # Some loaders read model_id from quant_args.
-            if not getattr(quant_args, "model_id", None):
-                setattr(quant_args, "model_id", str(model_dir))
+            with torch.device("meta"):
+                model = AutoModelForCausalLM.from_config(config, trust_remote_code=True)
+            model.to_empty(device="cpu")
+            for param in model.parameters():
+                param.data.zero_()
 
-            # Try direct loader first.
-            kwargs: dict[str, Any] = {}
-            sig = inspect.signature(load_quantized_model)
-            if "model_path" in sig.parameters:
-                kwargs["model_path"] = str(model_dir)
-            if "quant_args" in sig.parameters:
-                kwargs["quant_args"] = quant_args
-            if "torch_dtype" in sig.parameters:
-                kwargs["torch_dtype"] = getattr(torch, "bfloat16", torch.float16)
-            if "device" in sig.parameters:
-                kwargs["device"] = "cpu"
-            if "fold" in sig.parameters:
-                kwargs["fold"] = False
-            if "strict" in sig.parameters:
-                kwargs["strict"] = False
-            if "trust_remote_code" in sig.parameters:
-                kwargs["trust_remote_code"] = True
-            model = load_quantized_model(**kwargs)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"quant_util.load_quantized_model: {exc}")
-            model = None
+            # to_empty leaves non-persistent buffers uninitialized; rebuild rope buffers.
+            for name, module in model.named_modules():
+                if "rotary_emb" not in name.lower() and "rope" not in name.lower():
+                    continue
+                if "config" in module.__init__.__code__.co_varnames:
+                    module.__init__(config=text_cfg)
+                elif hasattr(module, "inv_freq"):
+                    module.__init__(module.dim, getattr(module, "max_position_embeddings", getattr(text_cfg, "max_position_embeddings", 32768)), getattr(module, "base", 10000.0))
 
-        # If loader failed due to Qwen3.5 config shape, do a compatible load using the same primitives.
-        if model is None:
-            try:
-                from transformers import AutoModelForCausalLM  # type: ignore
-                from quantization.utils import quant_util as qu  # type: ignore
+            qfn, qmod = get_quant_func_and_mod(
+                getattr(quant_args, "quant_func", "SmoothSign"),
+                getattr(quant_args, "quant_mod", "LittleBitLinear"),
+            )
+            common = dict(
+                do_train=False,
+                quant_func=qfn,
+                residual=getattr(quant_args, "residual", False),
+                split_dim=getattr(quant_args, "split_dim", 1024),
+                eff_bit=getattr(quant_args, "eff_bit", 1.0),
+                min_split_dim=getattr(quant_args, "min_split_dim", 8),
+                use_itq=getattr(quant_args, "use_itq", False),
+                itq_n_iter=getattr(quant_args, "itq_n_iter", 50),
+            )
+            patched = 0
+            for name, module in list(model.named_modules()):
+                if type(module) is not torch.nn.Linear or name not in quant_names:
+                    continue
+                kwargs = dict(common)
+                if name.endswith(".k_proj") or name.endswith(".v_proj"):
+                    kwargs["ratio_factor"] = getattr(quant_args, "kv_factor", 1.0)
+                module.__class__ = qmod
+                module.__quant_convert__(**kwargs)
+                patched += 1
+            if quant_names and patched == 0:
+                raise RuntimeError("Checkpoint has quantized tensors but none matched this model's modules.")
 
-                if config is None:
-                    from transformers import AutoConfig  # type: ignore
-                    config = AutoConfig.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
-                if not hasattr(config, "max_position_embeddings"):
-                    text_cfg = getattr(config, "text_config", None)
-                    mpe = getattr(text_cfg, "max_position_embeddings", None) if text_cfg is not None else None
-                    if mpe is not None:
-                        setattr(config, "max_position_embeddings", mpe)
-
-                quant_params = {
-                    "quant_func": getattr(quant_args, "quant_func", "SmoothSign"),
-                    "quant_mod": getattr(quant_args, "quant_mod", "LittleBitLinear"),
-                    "eff_bit": getattr(quant_args, "eff_bit", 0.1),
-                    "split_dim": getattr(quant_args, "split_dim", 1024),
-                    "residual": getattr(quant_args, "residual", True),
-                    "is_po2": getattr(quant_args, "is_po2", False),
-                    "num_expert": getattr(quant_args, "num_expert", 4),
-                    "kv_factor": getattr(quant_args, "kv_factor", 1.0),
-                    "min_split_dim": getattr(quant_args, "min_split_dim", 8),
-                    "use_itq": getattr(quant_args, "use_itq", True),
-                    "itq_n_iter": getattr(quant_args, "itq_n_iter", 50),
-                }
-                for k, v in quant_params.items():
-                    if not hasattr(config, k):
-                        setattr(config, k, v)
-                if not getattr(quant_args, "model_id", None):
-                    setattr(quant_args, "model_id", str(model_dir))
-
-                with torch.device("meta"):
-                    model = AutoModelForCausalLM.from_config(config, trust_remote_code=True)
-                model.to_empty(device="cpu")
-                for param in model.parameters():
-                    param.data.zero_()
-                for name, module in model.named_modules():
-                    if ("rotary_emb" in name.lower() or "rope" in name.lower()) and hasattr(module, "inv_freq"):
-                        try:
-                            if "config" in module.__init__.__code__.co_varnames:
-                                module.__init__(config=config)
-                            else:
-                                module.__init__(module.dim, getattr(module, "max_position_embeddings", getattr(config, "max_position_embeddings", 32768)), getattr(module, "base", 10000.0))
-                        except Exception:
-                            pass
-
-                model = qu.apply_littlebit_patch(model, quant_args, do_train=False)
-                state_dict, was_unpacked = qu._load_and_process_state_dict(str(model_dir), getattr(torch, "bfloat16", torch.float16))
+            with contextlib.redirect_stdout(io.StringIO()):
+                state_dict, was_unpacked = qu._load_and_process_state_dict(str(model_dir), dtype)
+                state_dict = _remap_state_dict(state_dict)
                 missing, unexpected = model.load_state_dict(state_dict, strict=False, assign=True)
                 loaded_params = qu._loaded_parameters(model, missing)
                 try:
                     qu._tie_weights(model, missing, loaded_params)
-                except Exception:
+                except Exception:  # noqa: BLE001
                     pass
-                qu._check_missing_keys(model, missing, loaded_params, strict=False)
-                del state_dict, loaded_params
-                gc.collect()
+            params = dict(model.named_parameters(remove_duplicate=False))
+            missing_params = [k for k in missing if k in params and params[k] not in loaded_params]
+            if missing_params:
+                raise RuntimeError(
+                    f"{len(missing_params)} parameter(s) were not loaded from the checkpoint, "
+                    f"e.g. {missing_params[:5]}. Refusing to report the model as loaded with zero weights."
+                )
+            del state_dict, loaded_params
+            gc.collect()
 
-                for param in model.parameters():
-                    if param.device.type != "meta" and param.is_floating_point() and param.dtype != getattr(torch, "bfloat16", torch.float16):
-                        param.data = param.data.to(getattr(torch, "bfloat16", torch.float16))
-                if was_unpacked:
-                    for module in model.modules():
-                        if isinstance(module, qu.LittleBitLinear):
-                            module._binarized = True
-                else:
-                    for module in model.modules():
-                        if isinstance(module, qu.LittleBitLinear):
-                            for name in ("U", "V", "U_R", "V_R"):
-                                param = getattr(module, name, None)
-                                if param is not None and param.device.type != "meta":
-                                    param.data = module.quant_func(param.data)
-                            module._binarized = True
-                for name, module in model.named_modules():
-                    for param_name, param in list(module.named_parameters(recurse=False)):
-                        if param.device.type == "meta":
-                            new_param = torch.nn.Parameter(torch.zeros_like(param, device="cpu", dtype=getattr(torch, "bfloat16", torch.float16)), requires_grad=param.requires_grad)
-                            setattr(module, param_name, new_param)
-                if hasattr(model, "lm_head") and model.lm_head is not None:
-                    model.lm_head.to(getattr(torch, "bfloat16", torch.float16))
-                # Keep folded off on CPU by default for safety/memory behavior.
+            for param in model.parameters():
+                if param.device.type != "meta" and param.is_floating_point() and param.dtype != dtype:
+                    param.data = param.data.to(dtype)
+            for module in model.modules():
+                if isinstance(module, qu.LittleBitLinear):
+                    if not was_unpacked:
+                        for name in ("U", "V", "U_R", "V_R"):
+                            param = getattr(module, name, None)
+                            if param is not None and param.device.type != "meta":
+                                param.data = module.quant_func(param.data)
+                    module._binarized = True
+            for name, module in model.named_modules():
+                for param_name, param in list(module.named_parameters(recurse=False)):
+                    if param.device.type == "meta":
+                        new_param = torch.nn.Parameter(torch.zeros_like(param, device="cpu", dtype=dtype), requires_grad=param.requires_grad)
+                        setattr(module, param_name, new_param)
+            if hasattr(model, "lm_head") and model.lm_head is not None:
+                model.lm_head.to(dtype)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"compat_loader: {exc}")
+            model = None
+
+        # Fallback: upstream loader (strict, so it cannot silently load zeros).
+        if model is None:
+            try:
+                from quantization.utils.quant_util import load_quantized_model  # type: ignore
+                kwargs: dict[str, Any] = {}
+                sig = inspect.signature(load_quantized_model)
+                if "model_path" in sig.parameters:
+                    kwargs["model_path"] = str(model_dir)
+                if "quant_args" in sig.parameters:
+                    kwargs["quant_args"] = quant_args
+                if "torch_dtype" in sig.parameters:
+                    kwargs["torch_dtype"] = dtype
+                if "device" in sig.parameters:
+                    kwargs["device"] = "cpu"
+                if "fold" in sig.parameters:
+                    kwargs["fold"] = False
+                if "strict" in sig.parameters:
+                    kwargs["strict"] = True
+                if "trust_remote_code" in sig.parameters:
+                    kwargs["trust_remote_code"] = True
+                model = load_quantized_model(**kwargs)
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"compat_loader: {exc}")
+                errors.append(f"quant_util.load_quantized_model: {exc}")
                 model = None
 
-        # Fallback: some forks expose load_quantized_model with different names/signatures.
+        # Fallback: some forks expose loader functions with different names.
         if model is None:
             try:
                 from quantization.utils import quant_util as qu  # type: ignore
@@ -295,32 +323,23 @@ class LittleBitEngine(Engine):
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"quant_util fallback: {exc}")
 
-        # Last fallback: transformers AutoModel if the checkpoint is actually directly loadable.
-        if model is None:
-            try:
-                from transformers import AutoModelForCausalLM  # type: ignore
-                kwargs = dict(
-                    trust_remote_code=True,
-                    local_files_only=True,
-                    torch_dtype=getattr(torch, "bfloat16", torch.float16),
-                    low_cpu_mem_usage=True,
-                )
-                if config is not None:
-                    kwargs["config"] = config
-                # Avoid device_map='auto/cpu' here because it requires accelerate in this image.
-                model = AutoModelForCausalLM.from_pretrained(str(model_dir), **kwargs)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"AutoModelForCausalLM: {exc}")
-
         if model is None:
             hint = " ".join(errors[-2:]) if errors else "unknown loader error"
             raise EngineUnavailable(
                 "LittleBit model could not be loaded. "
-                "This Haverbex LittleBit pack needs a compatible LittleBit/Qwen3.5 loader and enough RAM/VRAM. "
+                "This pack needs a compatible LittleBit loader and enough RAM/VRAM. "
                 f"Details: {hint}"
             )
 
         model.eval()
+        # Real verification: a forward pass must succeed and produce finite logits
+        # before this model is reported as loaded.
+        with torch.no_grad():
+            probe = torch.tensor([[1, 2, 3]], dtype=torch.long)
+            out = model(input_ids=probe)
+            logits = getattr(out, "logits", None)
+            if logits is None or not torch.isfinite(logits).all():
+                raise EngineUnavailable("Model forward pass produced no finite logits; refusing to report as loaded.")
         bundle = {"model": model, "tokenizer": tokenizer, "model_dir": str(model_dir), "quant_args": quant_args}
         with _cache_lock:
             _cache[key] = bundle
@@ -361,12 +380,27 @@ class LittleBitEngine(Engine):
                 do_sample=params.temperature > 0,
                 streamer=streamer,
             )
-            thread = threading.Thread(target=model.generate, kwargs=gen_kwargs, daemon=True)
+            gen_errors: list[BaseException] = []
+
+            def _generate() -> None:
+                try:
+                    with torch.no_grad():
+                        model.generate(**gen_kwargs)
+                except BaseException as exc:  # noqa: BLE001
+                    gen_errors.append(exc)
+                    try:
+                        streamer.end()
+                    except Exception:
+                        pass
+
+            thread = threading.Thread(target=_generate, daemon=True)
             thread.start()
             for text in streamer:
                 if text:
                     yield text
             thread.join(timeout=1)
+            if gen_errors:
+                raise gen_errors[0]
             return
         except Exception:
             pass

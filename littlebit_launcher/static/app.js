@@ -934,8 +934,10 @@ function renderInstalled() {
     const rawPct = Number(loaded?.progress);
     const indeterminate = loaded?.state === "loading" && (!Number.isFinite(rawPct) || rawPct < 0);
     const pct = indeterminate ? 100 : Math.max(0, Math.min(100, Number.isFinite(rawPct) ? rawPct : (loaded?.state === "loaded" ? 100 : 0)));
+    const startedMs = Date.parse(loaded?.started_at || "");
+    const elapsed = loaded?.state === "loading" && Number.isFinite(startedMs) ? ` · ${Math.max(0, Math.round((Date.now() - startedMs) / 1000))}s` : "";
     const loadInfo = loaded
-      ? `<div class="row-sub">${statusBadge(loaded.state)} ${escapeHtml(loaded.message || (loaded.state === "loading" ? "Loading…" : loaded.state === "failed" ? "Load failed" : "Ready"))}${loaded.state === "loading" && !indeterminate ? ` · ${Math.round(pct)}%` : ""}</div>
+      ? `<div class="row-sub">${statusBadge(loaded.state)} ${escapeHtml(loaded.message || (loaded.state === "loading" ? "Loading…" : loaded.state === "failed" ? "Load failed" : "Ready"))}${loaded.state === "loading" && !indeterminate ? ` · ${Math.round(pct)}%` : ""}${elapsed}</div>
          ${(loaded.state === "loading" || loaded.state === "loaded") ? `<div class="progress${indeterminate ? " indeterminate" : ""}"><span style="width:${pct}%"></span></div>` : ""}`
       : "";
     main.innerHTML = `<div class="row-title">${escapeHtml(model.name)}</div>
