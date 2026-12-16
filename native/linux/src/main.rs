@@ -571,6 +571,28 @@ fn ensure_kiri_running(engine: &Engine) -> bool {
         return true;
     }
 
+    // Try non-interactive service start first (may work when polkit allows it).
+    note("starting Kiri service...");
+    let (svc_ok, svc_msg) = run_kiri_command(&PathBuf::from("systemctl"), &["start", "kiri.service"]);
+    if !svc_msg.is_empty() {
+        for line in svc_msg.lines().take(2) {
+            let line = line.trim();
+            if !line.is_empty() { note(&format!("systemctl: {line}")); }
+        }
+    }
+    if svc_ok {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while Instant::now() < deadline {
+            if engine.reachable() || kiri_engine_running(&kiri) {
+                if engine.reachable() {
+                    note("Kiri engine is ready");
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+    }
+
     note("starting Kiri engine...");
     let (ok, msg) = run_kiri_command(&kiri, &["engine", "start"]);
     let mut combined = msg.clone();
@@ -608,19 +630,19 @@ fn ensure_kiri_running(engine: &Engine) -> bool {
             || lower2.contains("host-access")
             || lower2.contains("sudo kiri daemon");
         if (!ok2 || cannot_start2) && !engine.reachable() && !kiri_engine_running(&kiri) {
-            note("could not auto-start Kiri engine. Open the Kiri app, or run: kiri engine start");
+            note("Kiri service is not running and cannot be auto-started without privileges.");
+            note("Start it once with: sudo systemctl start kiri.service (or open the Kiri app). LittleBoy will not stop Kiri on exit.");
             return false;
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
         if engine.reachable() {
             note("Kiri engine is ready");
             return true;
         }
         if kiri_engine_running(&kiri) {
-            // engine reports running but docker socket may need a moment
             std::thread::sleep(Duration::from_millis(1000));
             if engine.reachable() {
                 note("Kiri engine is ready");
@@ -633,7 +655,7 @@ fn ensure_kiri_running(engine: &Engine) -> bool {
         note("Kiri engine is ready");
         return true;
     }
-    note("Kiri engine did not become reachable. Open the Kiri app or run: kiri engine start");
+    note("Kiri engine did not become reachable. Start Kiri (sudo systemctl start kiri.service / open Kiri app), then retry.");
     false
 }
 
