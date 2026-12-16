@@ -168,15 +168,17 @@ function formatContent(text) {
 }
 
 function recommendResources(item) {
-  const fmt = String(item.fmt || "").toLowerCase();
+  const fmt = String(item.fmt || item.format || "").toLowerCase();
   const engine = String(item.engine || "").toLowerCase();
   const tags = Array.isArray(item.tags) ? item.tags.map((t) => String(t).toLowerCase()) : [];
-  const name = String(item.name || "").toLowerCase();
+  const name = String(item.name || item.model_ref || "").toLowerCase();
+  const ref = String(item.model_ref || item.path || "").toLowerCase();
+  const text = `${name} ${ref}`;
   const size = Number(item.size_gb) || 0;
   const isComfy = fmt === "comfyui" || engine === "comfyui" || tags.includes("comfyui") || Boolean(item.comfy_folder);
-  const isStrata = fmt === "strata" || engine === "strata" || tags.includes("strata");
-  const isMlx = fmt === "mlx" || engine === "mlx" || tags.includes("mlx");
-  const isLittleBit = tags.includes("littlebit") || tags.includes("sub-1-bit") || name.includes("littlebit");
+  const isStrata = fmt === "strata" || engine === "strata" || tags.includes("strata") || text.includes(".strata");
+  const isMlx = fmt === "mlx" || engine === "mlx" || tags.includes("mlx") || text.includes("mlx");
+  const isLittleBit = tags.includes("littlebit") || tags.includes("sub-1-bit") || text.includes("littlebit");
 
   let ram = 4;
   let vram = 0;
@@ -216,7 +218,7 @@ function recommendResources(item) {
     vram = Math.max(0, Math.ceil(size * 0.7));
     gpu = size >= 8 ? "Recommended" : "Optional";
     note = "Low-bit/experimental";
-  } else if (fmt === "gguf" || engine === "llama_cpp") {
+  } else if (fmt === "gguf" || engine === "llama_cpp" || text.endsWith(".gguf") || text.includes("gguf")) {
     ram = Math.max(4, Math.ceil(size * 1.2) + 2);
     vram = Math.max(0, Math.ceil(size * 0.9));
     gpu = size >= 6 ? "Recommended" : "Optional";
@@ -233,8 +235,14 @@ function recommendResources(item) {
 
 function formatRecommendation(item) {
   const rec = recommendResources(item);
-  const ram = rec.isMlx ? `${rec.ram} GB unified` : `${rec.ram} GB RAM`;
-  const gpu = rec.isMlx ? "Metal" : rec.vram > 0 ? `${rec.gpu} · ${rec.vram} GB VRAM` : rec.gpu;
+  const size = Number(item.size_gb) || 0;
+  const approx = size > 0 ? "" : "~";
+  const ram = rec.isMlx ? `${approx}${rec.ram} GB unified RAM` : `${approx}${rec.ram} GB RAM`;
+  const gpu = rec.isMlx
+    ? "Apple GPU (Metal)"
+    : rec.vram > 0
+      ? `${rec.gpu} · ${approx}${rec.vram} GB VRAM`
+      : `${rec.gpu} GPU`;
   return { ...rec, ram, gpuLabel: gpu, text: `${ram} · ${gpu}` };
 }
 
@@ -551,10 +559,12 @@ async function poll() {
 
 function currentModelName() {
   const ref = state.settings.default_model;
-  if (ref && ref.startsWith("android:")) return `Android native · ${ref.slice(8)}`;
-  if (ref && ref.startsWith("strata:")) return `Strata · ${ref.slice(7)}`;
+  if (ref && ref.startsWith("android:")) return `Android native · ${ref.slice(8)} · Recommended: 4+ GB RAM`;
+  if (ref && ref.startsWith("strata:")) return `Strata · ${ref.slice(7)} · Recommended: see model card`;
   const model = state.models.find((m) => m.id === ref);
-  return model ? `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""}` : "No model selected (setup helper)";
+  if (!model) return "No model selected (setup helper)";
+  const rec = formatRecommendation(model);
+  return `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""} · ${rec.ram}`;
 }
 
 function renderChatModelOptions() {
@@ -964,8 +974,10 @@ function renderDownloads() {
     const main = document.createElement("div");
     main.className = "row-main";
     const detail = job.error || job.message || "";
+    const rec = formatRecommendation({ name: job.name || job.filename, fmt: job.filename || "", engine: "", model_ref: job.filename || "" });
     main.innerHTML = `<div class="row-title">${escapeHtml(job.name || job.filename)} ${statusBadge(job.status)}</div>
       <div class="row-sub">${escapeHtml(detail)} · ${fmtBytes(job.bytes)} / ${fmtBytes(job.total)}${job.speed ? ` · ${job.speed} MB/s` : ""}</div>
+      <div class="row-sub muted small">Recommended: ${escapeHtml(rec.text)}</div>
       <div class="progress"><span style="width:${job.percent || 0}%"></span></div>`;
     const actions = document.createElement("div");
     if (["queued", "downloading"].includes(job.status)) {
@@ -1507,14 +1519,15 @@ function renderNpuModels() {
   const models = state.hardware?.sidecar?.models || [];
   $("#npu-model-count").textContent = models.length;
   $("#npu-models").innerHTML = models.length
-    ? models.map((name) => `<div class="row"><div class="row-main"><div class="row-title">${escapeHtml(name)}</div></div></div>`).join("")
-    : `<p class="muted small">No native sidecar models detected on this device.</p>`;
+    ? models.map((name) => `<div class="row"><div class="row-main"><div class="row-title">${escapeHtml(name)}</div><div class="muted small">Recommended: 4+ GB RAM · NPU/GPU runtime when available</div></div></div>`).join("")
+    : `<p class="muted small">No native sidecar models detected on this device. Recommended: 4+ GB RAM · NPU/GPU runtime when available.</p>`;
 }
 
 function renderComfy() {
   if (!state.comfy) return;
   const s = state.comfy;
   $("#comfy-badge").textContent = s.reachable ? "running" : "fallback";
+  const rec = formatRecommendation({ fmt: "comfyui", engine: "comfyui", comfy_folder: "checkpoints", size_gb: 6, tags: ["comfyui"] });
   $("#comfy-status").innerHTML = [
     ["Server", s.url || ""],
     ["Reachable", s.reachable ? "yes" : "no — model endpoints still work"],
@@ -1522,6 +1535,7 @@ function renderComfy() {
     ["Models dir", s.models_dir || ""],
     ["Managed models", s.total_models ?? 0],
     ["API key", s.api_key_set ? "configured" : "none"],
+    ["Recommended (SD/ComfyUI)", rec.text],
     ["Detail", s.detail || ""],
   ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div>`).join("");
 
@@ -1534,9 +1548,11 @@ function renderComfy() {
     folderList.innerHTML = folders.map((f) => {
       const files = (f.files || []).slice(0, 6).map((name) => escapeHtml(name)).join("<br>");
       const more = (f.files || []).length > 6 ? `<br><span class="muted">+${f.files.length - 6} more</span>` : "";
+      const rec = formatRecommendation({ fmt: "comfyui", engine: "comfyui", comfy_folder: f.name, size_gb: 0, tags: ["comfyui"] });
       return `<div class="row"><div class="row-main">
         <div class="row-title">${escapeHtml(f.name)}</div>
         <div class="row-sub">${escapeHtml(f.path)}</div>
+        <div class="muted small">Recommended: ${escapeHtml(rec.text)}</div>
         <div class="muted small">${files || "empty"}${more}</div>
       </div><span class="badge">${f.count || 0}</span></div>`;
     }).join("");
