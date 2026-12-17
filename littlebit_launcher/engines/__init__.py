@@ -16,12 +16,13 @@ from .llama_cpp import LlamaCppEngine
 from .mlx import MlxEngine
 from .ollama import OllamaEngine
 from .strata import StrataEngine
+from .transformers_hf import TransformersEngine
 
 ENGINES: dict[str, Engine] = {
     engine.name: engine
     for engine in (
         LlamaCppEngine(), OllamaEngine(), MlxEngine(), AndroidEngine(), StrataEngine(),
-        LittleBitEngine(), ComfyUIEngine(), DemoEngine(),
+        LittleBitEngine(), TransformersEngine(), ComfyUIEngine(), DemoEngine(),
     )
 }
 
@@ -61,6 +62,8 @@ def select_engine(
     # Don't let stale "demo" preference block real LittleBit loader selection.
     if preferred == "demo" and fmt == "safetensors" and looks_littlebit:
         preferred = "littlebit"
+    if preferred == "custom" and fmt == "safetensors":
+        preferred = "transformers"
     if preferred in ENGINES and preferred != "auto" and usable(preferred):
         return ENGINES[preferred]
 
@@ -93,6 +96,8 @@ def select_engine(
     if fmt == "safetensors":
         if looks_littlebit and (allowed is None or "littlebit" in allowed):
             return ENGINES["littlebit"]
+        if usable("transformers"):
+            return ENGINES["transformers"]
         return ENGINES["demo"]
     # A reachable Strata server can serve custom packs that llama.cpp cannot.
     if strata_ok and (ctx.model_path or ctx.model_name):

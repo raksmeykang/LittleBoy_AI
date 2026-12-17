@@ -110,6 +110,16 @@ def _load_worker(request: Request, key: str, ctx: EngineContext, engine: Any, mo
             else:
                 load_model(ctx)
             manager.progress(key, percent=100.0, message="LittleBit model loaded")
+        elif engine.name == "transformers":
+            from ..engines.transformers_hf import load_model
+            manager.progress(key, percent=-1, message="Loading model into memory… (real load in progress)")
+            lock = getattr(request.app.state, "model_load_lock", None)
+            if lock:
+                with lock:
+                    load_model(ctx)
+            else:
+                load_model(ctx)
+            manager.progress(key, percent=100.0, message="Model loaded into memory")
         elif engine.name in {"strata", "android"}:
             manager.progress(key, percent=-1, message=f"Checking {engine.label} connection…")
             available, detail = engine.is_available(settings)
@@ -182,6 +192,10 @@ def unload_loaded(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         unload_model(settings, entry.model_ref)
     elif entry.engine == "littlebit":
         from ..engines.littlebit import unload
+
+        unload(entry.model_path or entry.model_ref)
+    elif entry.engine == "transformers":
+        from ..engines.transformers_hf import unload
 
         unload(entry.model_path or entry.model_ref)
 
