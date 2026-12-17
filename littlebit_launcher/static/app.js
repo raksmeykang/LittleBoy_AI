@@ -531,8 +531,14 @@ function renderSystemFooter() {
   const parts = [];
   if (Number.isFinite(sys.cpu_percent)) parts.push(`CPU ${sys.cpu_percent}%`);
   if (sys.memory?.total_gb) parts.push(`RAM ${sys.memory.used_gb}/${sys.memory.total_gb} GB`);
-  if (sys.gpu) parts.push(`GPU ${sys.gpu.used_gb}/${sys.gpu.total_gb} GB`);
+  if (sys.gpu) {
+    // Show what the model itself holds (allocated); the driver's "used" also
+    // counts the CUDA context and other desktop apps.
+    const held = Number.isFinite(sys.gpu.allocated_gb) ? sys.gpu.allocated_gb : sys.gpu.used_gb;
+    parts.push(`GPU ${held}/${sys.gpu.total_gb} GB`);
+  }
   host.innerHTML = parts.map((part) => `<span>${escapeHtml(part)}</span>`).join("");
+  if (sys.gpu) host.title = `${sys.gpu.name} · driver reports ${sys.gpu.used_gb} GB used (includes CUDA context and other apps)`;
 }
 
 async function refreshSystem() {
