@@ -569,34 +569,56 @@ function currentModelName() {
   return `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""} · ${rec.ram}`;
 }
 
+function loadedChatChoices() {
+  const choices = [];
+  const seen = new Set();
+  (state.loaded?.models || []).filter((entry) => !isMediaItem(entry)).forEach((entry) => {
+    let value = "";
+    let label = entry.name || entry.model_ref || "Loaded model";
+    if (entry.engine === "strata") {
+      value = `strata:${entry.model_ref}`;
+      label = `Strata · ${entry.model_ref}`;
+    } else if (entry.engine === "android") {
+      value = `android:${entry.model_ref}`;
+      label = `Android · ${entry.model_ref}`;
+    } else if (entry.engine === "ollama") {
+      value = entry.model_ref;
+      label = `Ollama · ${entry.model_ref}`;
+    } else {
+      const model = state.models.find((m) => (entry.model_path && m.path === entry.model_path) || m.id === entry.model_ref || m.ollama_name === entry.model_ref);
+      if (model) {
+        const rec = formatRecommendation(model);
+        value = model.id;
+        label = `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""} · ${rec.ram}`;
+      } else if (entry.model_path) {
+        value = entry.model_path;
+      }
+    }
+    if (value && !seen.has(value)) {
+      seen.add(value);
+      choices.push({ value, label });
+    }
+  });
+  return choices;
+}
+
 function renderChatModelOptions() {
   const select = $("#chat-model");
+  if (!select) return;
   const previous = select.value;
-  select.innerHTML = `<option value="">Setup helper (no inference)</option>`;
-  state.models.filter((model) => !isMediaItem(model)).forEach((model) => {
+  const filter = (state.chatModelFilter || "").trim().toLowerCase();
+  const all = loadedChatChoices();
+  const choices = filter ? all.filter((c) => c.label.toLowerCase().includes(filter)) : all;
+  select.innerHTML = `<option value="">${all.length ? "Select a loaded model" : "No models loaded"}</option>`;
+  choices.forEach((choice) => {
     const option = document.createElement("option");
-    option.value = model.id;
-    const rec = formatRecommendation(model);
-    option.textContent = `${model.name} · ${model.fmt}${model.size_gb ? ` · ${model.size_gb} GB` : ""} · ${rec.ram}`;
+    option.value = choice.value;
+    option.textContent = choice.label;
     select.appendChild(option);
   });
-  (state.hardware?.sidecar?.models || []).forEach((name) => {
-    const option = document.createElement("option");
-    option.value = `android:${name}`;
-    option.textContent = `Android · ${name}`;
-    select.appendChild(option);
-  });
-  (state.strata?.models || []).forEach((name) => {
-    const option = document.createElement("option");
-    option.value = `strata:${name}`;
-    option.textContent = `Strata · ${name}`;
-    select.appendChild(option);
-  });
-  const ref = state.settings.default_model;
-  const valid = state.models.some((m) => m.id === ref)
-    || (state.hardware?.sidecar?.models || []).some((n) => `android:${n}` === ref)
-    || (state.strata?.models || []).some((n) => `strata:${n}` === ref);
-  select.value = valid ? state.settings.default_model : (previous || "");
+  const values = choices.map((c) => c.value);
+  const preferred = values.includes(state.settings.default_model) ? state.settings.default_model : (values.includes(previous) ? previous : "");
+  select.value = preferred;
   $("#chat-meta").textContent = currentModelName();
 }
 
@@ -637,6 +659,10 @@ function bindChat() {
     state.chat = [];
     $("#chat-log").innerHTML = "";
   });
+  $("#chat-model-search").addEventListener("input", (e) => {
+    state.chatModelFilter = e.target.value;
+    renderChatModelOptions();
+  });
   $("#chat-model").addEventListener("change", async (e) => {
     const value = e.target.value;
     try {
@@ -646,7 +672,7 @@ function bindChat() {
         state.settings.default_model = value;
         state.settings.engine = engine;
         $("#engine-select").value = engine;
-      } else {
+      } else if (state.models.some((m) => m.id === value)) {
         await api(`/api/models/${value}/select`, { method: "POST" });
         state.settings.default_model = value;
       }
@@ -825,6 +851,11 @@ async function refreshLoaded() {
   const data = await fetchLoaded();
   state.loaded = data;
   if (data.streaming) state.streaming = data.streaming;
+  const sig = (data.models || []).map((m) => `${m.id}:${m.state}`).join("|");
+  if (sig !== state.loadedSignature) {
+    state.loadedSignature = sig;
+    renderChatModelOptions();
+  }
   renderLoadedModels();
   renderStreamStatus();
   return data;
