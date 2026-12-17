@@ -67,6 +67,8 @@ class Settings:
     top_p: float = 0.9
     context_size: int = 4096
     gpu_layers: int = -1
+    batch_size: int = 512  # llama.cpp n_batch: prompt-processing batch
+    ubatch_size: int = 512  # llama.cpp n_ubatch: micro-batch sent to the compute backend
     allow_lan: bool = False
     theme: str = "dark"
     littlebit_repo_dir: str = ""

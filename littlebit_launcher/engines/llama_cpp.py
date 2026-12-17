@@ -42,6 +42,8 @@ class LlamaCppEngine(Engine):
                     model_path=ctx.model_path,
                     n_ctx=ctx.settings.context_size,
                     n_gpu_layers=ctx.settings.gpu_layers,
+                    n_batch=max(1, int(ctx.settings.batch_size)),
+                    n_ubatch=max(1, int(ctx.settings.ubatch_size)),
                     verbose=False,
                 )
             except Exception as exc:  # noqa: BLE001

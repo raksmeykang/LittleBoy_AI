@@ -378,6 +378,10 @@ python run.py configs/your-lora-config.yml</pre>
             <input id="set-context" class="input" type="number" min="512" max="131072" step="512" />
             <label class="field-label" for="set-gpu">GPU layers (-1 = all)</label>
             <input id="set-gpu" class="input" type="number" min="-1" max="999" />
+            <label class="field-label" for="set-batch">Batch size (prompt processing)</label>
+            <input id="set-batch" class="input" type="number" min="1" max="8192" step="64" />
+            <label class="field-label" for="set-ubatch">Micro-batch size (compute)</label>
+            <input id="set-ubatch" class="input" type="number" min="1" max="8192" step="64" />
             <label class="field-label" for="set-llm-models">LLM models directory</label>
             <input id="set-llm-models" class="input" placeholder="/path/to/llm-models (container path)" />
             <label class="field-label" for="set-repo">Training repo directory</label>

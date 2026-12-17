@@ -1596,6 +1596,8 @@ function bindSettings() {
       ollama_host: $("#set-ollama").value.trim(),
       context_size: Number($("#set-context").value),
       gpu_layers: Number($("#set-gpu").value),
+      batch_size: Number($("#set-batch").value),
+      ubatch_size: Number($("#set-ubatch").value),
       littlebit_repo_dir: $("#set-repo").value.trim(),
       llm_models_dir: $("#set-llm-models").value.trim(),
       host: $("#set-host").value.trim(),
@@ -1654,6 +1656,8 @@ function fillSettings() {
   $("#set-ollama").value = s.ollama_host || "";
   $("#set-context").value = s.context_size ?? 4096;
   $("#set-gpu").value = s.gpu_layers ?? -1;
+  $("#set-batch").value = s.batch_size ?? 512;
+  $("#set-ubatch").value = s.ubatch_size ?? 512;
   $("#set-repo").value = s.littlebit_repo_dir || "";
   $("#set-llm-models").value = s.llm_models_dir || "";
   $("#set-host").value = s.host || "127.0.0.1";
