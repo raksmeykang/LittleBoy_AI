@@ -125,6 +125,9 @@ def _load_worker(request: Request, key: str, ctx: EngineContext, engine: Any, mo
             raise EngineUnavailable(f"Manual load is not supported for engine '{engine.name}'")
         manager.finish(key)
     except Exception as exc:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).exception("Model load failed for %s", key)
         manager.finish(key, error=friendly_error(exc))
 
 
