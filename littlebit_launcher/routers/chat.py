@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..engines import Engine, EngineContext, GenerationParams, select_engine, to_chat_messages
+from ..engines.base import friendly_error
 from ..platforms import request_os
 
 router = APIRouter(tags=["chat"])
@@ -112,7 +113,7 @@ async def _events(
                     loaded.chunk(loaded_key)
                     yield {"type": "delta", "text": text}
     except Exception as exc:  # noqa: BLE001 - surfaced to the client
-        error = f"{type(exc).__name__}: {exc}"
+        error = friendly_error(exc)
         yield {"type": "error", "message": error}
     finally:
         loaded.finish(loaded_key, error=error)

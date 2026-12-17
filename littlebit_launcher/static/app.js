@@ -881,7 +881,8 @@ function renderStreamStatus() {
     badge.textContent = loading ? "loading" : processing ? "processing" : streaming ? "streaming" : "active";
     line.className = `stream-line ${loading || processing ? "loading" : "live"}`;
     const name = stream.name || stream.model_ref || "Unknown model";
-    const engine = stream.engine_label || stream.engine || "";
+    const engineLabels = { llama_cpp: "llama.cpp", littlebit: "LittleBit", mlx: "MLX", ollama: "Ollama", strata: "Strata", android: "Android", comfyui: "ComfyUI", demo: "Setup helper" };
+    const engine = engineLabels[String(stream.engine || "").toLowerCase()] || stream.engine_label || stream.engine || "";
     const tokens = state.chatTokens || Number(stream.chunks) || 0;
     const startMs = state.chatStarted || Date.parse(stream.started_at || "");
     const elapsed = Number.isFinite(startMs) ? Math.max(0, (Date.now() - startMs) / 1000) : null;

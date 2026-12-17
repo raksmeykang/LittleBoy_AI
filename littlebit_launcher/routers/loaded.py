@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from ..engines import select_engine
-from ..engines.base import EngineContext, EngineUnavailable, GenerationParams, to_chat_messages
+from ..engines.base import EngineContext, EngineUnavailable, GenerationParams, friendly_error, to_chat_messages
 from ..platforms import request_os
 
 router = APIRouter(tags=["loaded"])
@@ -125,7 +125,7 @@ def _load_worker(request: Request, key: str, ctx: EngineContext, engine: Any, mo
             raise EngineUnavailable(f"Manual load is not supported for engine '{engine.name}'")
         manager.finish(key)
     except Exception as exc:  # noqa: BLE001
-        manager.finish(key, error=f"{type(exc).__name__}: {exc}")
+        manager.finish(key, error=friendly_error(exc))
 
 
 @router.post("/api/loaded-models/load")

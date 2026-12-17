@@ -11,6 +11,7 @@ import gc
 import importlib.util
 import inspect
 import json
+import logging
 import subprocess
 import sys
 import threading
@@ -87,10 +88,11 @@ def _ensure_repo(settings: Settings) -> Path:
             check=False,
         )
     except FileNotFoundError as exc:
-        raise EngineUnavailable("git is required to clone SamsungLabs/LittleBit for this model.") from exc
+        raise EngineUnavailable("git is required to set up the LittleBit loader for this model.") from exc
     if result.returncode != 0:
         msg = (result.stderr or result.stdout or "git clone failed").strip()
-        raise EngineUnavailable(f"Could not clone LittleBit repo: {msg}")
+        logging.getLogger(__name__).warning("LittleBit repo setup failed: %s", msg)
+        raise EngineUnavailable("Could not download the LittleBit loader. Check the network connection and try again.")
     return repo
 
 
@@ -133,7 +135,7 @@ def _load_quant_args(model_dir: Path) -> SimpleNamespace:
 
 class LittleBitEngine(Engine):
     name = "littlebit"
-    label = "LittleBit (custom loader)"
+    label = "LittleBit"
 
     def is_available(self, settings: Settings) -> tuple[bool, str]:
         repo = _repo_dir(settings)
@@ -170,7 +172,7 @@ class LittleBitEngine(Engine):
 
         missing_deps = [m for m in ("transformers", "safetensors") if importlib.util.find_spec(m) is None]
         if missing_deps:
-            raise EngineUnavailable(f"Missing Python dependencies for LittleBit loader: {', '.join(missing_deps)}")
+            raise EngineUnavailable("The LittleBit runtime is missing required components in this build.")
 
         quant_args = _load_quant_args(model_dir)
         if not getattr(quant_args, "model_id", None):
@@ -276,11 +278,10 @@ class LittleBitEngine(Engine):
             model = None
 
         if model is None:
-            hint = " ".join(errors[-2:]) if errors else "unknown loader error"
+            if errors:
+                logging.getLogger(__name__).warning("LittleBit load failed: %s", " ".join(errors[-3:]))
             raise EngineUnavailable(
-                "LittleBit model could not be loaded. "
-                "This pack needs a compatible LittleBit loader and enough RAM/VRAM. "
-                f"Details: {hint}"
+                "This model could not be loaded. It may need a different LittleBit runtime or more memory."
             )
 
         model.eval()

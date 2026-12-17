@@ -34,6 +34,13 @@ class EngineContext:
     engine: str = ""  # preferred engine hint stored on the model record
 
 
+def friendly_error(exc: BaseException) -> str:
+    """User-facing error text: no exception class names or module paths."""
+    if isinstance(exc, EngineUnavailable):
+        return str(exc) or "The model could not be used."
+    return "Something went wrong while running the model. Check the app log for details."
+
+
 class EngineUnavailable(RuntimeError):
     pass
 
