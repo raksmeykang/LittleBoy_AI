@@ -7,6 +7,7 @@ const PAGE_META = {
   chat: ["Chat", "Talk to a locally running model."],
   models: ["LLM Models", "Fetch, manage and select LittleBit, Strata and MLX models."],
   "loaded-models": ["Loaded Models", "Models held in memory across all engines. Unload them here."],
+  "general-models": ["LLM Models · General", "General LLM models: GGUF, safetensors and Ollama-compatible entries."],
   "littlebit-models": ["LLM Models · LittleBit", "LittleBit GGUF and sub-1-bit model downloads."],
   "strata-models": ["LLM Models · Strata", "Download and launch Strata packs."],
   "mlx-models": ["LLM Models · MLX", "Apple Silicon MLX model repositories."],
@@ -24,6 +25,7 @@ const PAGE_META = {
 
 const PAGE_VIEWS = {
   "loaded-models": { base: "loaded", kind: "" },
+  "general-models": { base: "models", kind: "general" },
   "littlebit-models": { base: "models", kind: "littlebit" },
   "strata-models": { base: "models", kind: "strata" },
   "mlx-models": { base: "models", kind: "mlx" },
@@ -351,6 +353,7 @@ function isLittleBitItem(item) {
 
 function visibleCatalog() {
   const { kind } = currentView();
+  if (kind === "general") return state.catalog.filter(isGeneralItem);
   if (kind === "littlebit") return state.catalog.filter(isLittleBitItem);
   if (kind === "strata") return state.catalog.filter(isStrataItem);
   if (kind === "mlx") return state.catalog.filter(isMlxItem);
@@ -358,8 +361,13 @@ function visibleCatalog() {
   return state.catalog.filter((item) => !isMediaItem(item));
 }
 
+function isGeneralItem(item) {
+  return !isMediaItem(item) && !isLittleBitItem(item) && !isStrataItem(item) && !isMlxItem(item);
+}
+
 function visibleModels() {
   const { kind } = currentView();
+  if (kind === "general") return state.models.filter(isGeneralItem);
   if (kind === "littlebit") return state.models.filter(isLittleBitItem);
   if (kind === "strata") return state.models.filter(isStrataItem);
   if (kind === "mlx") return state.models.filter(isMlxItem);
@@ -393,6 +401,7 @@ function applyPageFilters() {
     const label = $("#catalog-label");
     if (label) {
       label.textContent = {
+        general: "General LLM models",
         littlebit: "Verified LittleBit repositories",
         strata: "Verified Strata packs",
         mlx: "Verified MLX repositories",
