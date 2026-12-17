@@ -24,6 +24,60 @@ from .base import ChatMessage, Engine, EngineContext, EngineUnavailable, Generat
 
 LITTLEBIT_REPO = "https://github.com/SamsungLabs/LittleBit.git"
 
+_fast_conv_patched = False
+
+
+def _patch_fast_conv() -> None:
+    """Replace transformers' depthwise-conv fallbacks (thousands of tiny conv2d calls)."""
+    global _fast_conv_patched
+    if _fast_conv_patched:
+        return
+    import torch  # type: ignore
+
+    try:
+        from transformers.models.qwen3_5 import modeling_qwen3_5 as q35  # type: ignore
+    except Exception:  # noqa: BLE001
+        return
+
+    def _depthwise(x: Any, weight: Any, bias: Any, out_len: int, offset: int) -> Any:
+        kernel_weight = weight[:, 0] if weight.dim() == 3 else weight
+        channels = kernel_weight.shape[0]
+        kernel = kernel_weight.shape[-1]
+        out = x[:, :, offset:offset + out_len] * kernel_weight[:, 0].view(1, channels, 1)
+        for i in range(1, kernel):
+            out = out + x[:, :, offset + i:offset + i + out_len] * kernel_weight[:, i].view(1, channels, 1)
+        if bias is not None:
+            out = out + bias.view(1, channels, 1)
+        return out
+
+    def causal_conv1d_fn(hidden_states, weight, bias=None, activation=None, **kwargs):
+        dtype = hidden_states.dtype
+        x = hidden_states.to(weight.dtype)
+        seq_len = x.shape[-1]
+        kernel = weight.shape[-1]
+        padded = torch.nn.functional.pad(x, (kernel - 1, 0))
+        out = _depthwise(padded, weight, bias, seq_len, 0)
+        if activation is not None:
+            out = q35.ACT2FN[activation](out)
+        return out.to(dtype)
+
+    def causal_conv1d_update(hidden_states, conv_state, weight, bias=None, activation=None):
+        dtype = hidden_states.dtype
+        state_len = conv_state.shape[-1]
+        seq_len = hidden_states.shape[-1]
+        new = torch.cat([conv_state, hidden_states], dim=-1).to(weight.dtype)
+        conv_state.copy_(new[:, :, -state_len:])
+        out_len = new.shape[-1] - weight.shape[-1] + 1
+        out = _depthwise(new, weight, bias, out_len, 0)[:, :, -seq_len:]
+        if activation is not None:
+            out = q35.ACT2FN[activation](out)
+        return out.to(dtype)
+
+    q35.causal_conv1d_fn = causal_conv1d_fn
+    q35.causal_conv1d_update = causal_conv1d_update
+    _fast_conv_patched = True
+
+
 def _dispatch_model(model: Any) -> Any:
     """Place as much of the decoder stack on the GPU as fits; keep the rest in RAM."""
     import logging
@@ -84,40 +138,45 @@ def _dispatch_model(model: Any) -> Any:
         head_device = cpu
     torch.cuda.empty_cache()
 
-    memo: dict[tuple[int, str], Any] = {}
+    memo: dict[tuple[int, str, str], Any] = {}
 
-    def _move(value: Any, device: torch.device) -> Any:
+    def _move(value: Any, device: torch.device, dtype: torch.dtype | None) -> Any:
         if torch.is_tensor(value):
-            if value.device == device:
+            target = dtype if value.is_floating_point() and dtype is not None else None
+            if value.device == device and (target is None or value.dtype == target):
                 return value
-            key = (id(value), str(device))
+            key = (id(value), str(device), str(target))
             cached = memo.get(key)
             if cached is not None:
                 return cached
-            moved = value.to(device)
+            moved = value.to(device=device, dtype=target) if target is not None else value.to(device)
             memo[key] = moved
             return moved
         if isinstance(value, tuple):
-            moved = tuple(_move(v, device) for v in value)
+            moved = tuple(_move(v, device, dtype) for v in value)
             return type(value)(*moved) if hasattr(value, "_fields") else moved
         if isinstance(value, list):
-            return [_move(v, device) for v in value]
+            return [_move(v, device, dtype) for v in value]
         if isinstance(value, dict):
-            return {k: _move(v, device) for k, v in value.items()}
+            return {k: _move(v, device, dtype) for k, v in value.items()}
         return value
 
-    def _make_hook(device: torch.device):
+    def _make_hook(device: torch.device, dtype: torch.dtype | None):
         def hook(module: Any, args: tuple[Any, ...], kwargs: dict[str, Any]):
-            new_args = tuple(_move(a, device) for a in args)
-            new_kwargs = {k: _move(v, device) for k, v in kwargs.items()}
+            new_args = tuple(_move(a, device, dtype) for a in args)
+            new_kwargs = {k: _move(v, device, dtype) for k, v in kwargs.items()}
             return new_args, new_kwargs
 
         return hook
 
     for layer, device in zip(layers, layer_devices):
-        layer.register_forward_pre_hook(_make_hook(device), with_kwargs=True)
+        first = next(layer.parameters(), None)
+        dtype = first.dtype if first is not None and first.is_floating_point() else None
+        layer.register_forward_pre_hook(_make_hook(device, dtype), with_kwargs=True)
     if head_device.type == "cpu" and getattr(model, "lm_head", None) is not None:
-        model.lm_head.register_forward_pre_hook(_make_hook(cpu), with_kwargs=True)
+        head_weight = next(model.lm_head.parameters(), None)
+        head_dtype = head_weight.dtype if head_weight is not None and head_weight.is_floating_point() else None
+        model.lm_head.register_forward_pre_hook(_make_hook(cpu, head_dtype), with_kwargs=True)
     model.register_forward_pre_hook(lambda module, args, kwargs: memo.clear() or None, with_kwargs=True)
     log.info("LittleBit: %d/%d decoder layers on GPU; head on %s", gpu_layers, len(layer_devices), head_device)
     return model
@@ -274,6 +333,7 @@ class LittleBitEngine(Engine):
         if missing_deps:
             raise EngineUnavailable("The LittleBit runtime is missing required components in this build.")
 
+        _patch_fast_conv()
         quant_args = _load_quant_args(model_dir)
         if not getattr(quant_args, "model_id", None):
             setattr(quant_args, "model_id", str(model_dir))
@@ -489,15 +549,31 @@ def load_model(ctx: EngineContext) -> None:
 
 
 def unload(model_path: str = "") -> int:
-    removed = 0
+    removed: list[Any] = []
     with _cache_lock:
         keys = [k for k in _cache if not model_path or k == model_path]
         for key in keys:
             bundle = _cache.pop(key, None)
             if bundle is None:
                 continue
-            del bundle
-            removed += 1
+            removed.append(bundle)
+    # Release the weights deterministically even if something still holds a
+    # reference to the model object (a finished stream, a traceback, ...).
+    for bundle in removed:
+        model = bundle.get("model") if isinstance(bundle, dict) else None
+        if model is None:
+            continue
+        try:
+            import torch  # type: ignore
+
+            for param in model.parameters():
+                param.data = torch.empty(0, device="meta")
+            for buffer in model.buffers():
+                buffer.data = torch.empty(0, device="meta")
+        except Exception:  # noqa: BLE001
+            pass
+    removed_count = len(removed)
+    del removed
     gc.collect()
     try:
         import torch  # type: ignore
@@ -505,4 +581,4 @@ def unload(model_path: str = "") -> int:
             torch.cuda.empty_cache()
     except Exception:
         pass
-    return removed
+    return removed_count
