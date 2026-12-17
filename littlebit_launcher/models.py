@@ -840,6 +840,10 @@ class ModelManager:
                     break
             handle.flush()
             os.fsync(handle.fileno())
+        if file_size and file_written < start_bytes + file_size:
+            raise RuntimeError(
+                f"Download interrupted for {display_name}: got {file_written - start_bytes} of {file_size} bytes"
+            )
         # Final progress update even if throttled above.
         patch(
             bytes=written,
