@@ -25,28 +25,88 @@ from .base import ChatMessage, Engine, EngineContext, EngineUnavailable, Generat
 LITTLEBIT_REPO = "https://github.com/SamsungLabs/LittleBit.git"
 
 def _dispatch_model(model: Any) -> Any:
-    """Place as much of the model on the GPU as fits, keeping the rest in RAM."""
+    """Place as much of the decoder stack on the GPU as fits; keep the rest in RAM."""
     import logging
+
     import torch  # type: ignore
 
     log = logging.getLogger(__name__)
     if not torch.cuda.is_available():
         return model
-    try:
-        from accelerate import dispatch_model, infer_auto_device_map  # type: ignore
-    except Exception as exc:  # noqa: BLE001
-        log.warning("GPU found but accelerate is unavailable (%s); running on CPU", exc)
+
+    cuda = torch.device("cuda")
+    cpu = torch.device("cpu")
+    inner = getattr(model, "model", None)
+    layers = getattr(inner, "layers", None)
+    if not layers:
         return model
-    layers = getattr(getattr(model, "model", None), "layers", None)
-    no_split = [type(layers[0]).__name__] if layers else []
-    max_memory = {0: "6GiB", "cpu": "40GiB"}
-    try:
-        device_map = infer_auto_device_map(model, max_memory=max_memory, no_split_module_classes=no_split)
-        log.info("Dispatching LittleBit model across devices: %s", device_map)
-        return dispatch_model(model, device_map=device_map)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("Could not offload model to GPU (%s); running on CPU", exc)
+
+    layer_devices: list[torch.device] = []
+    for layer in layers:
+        try:
+            layer.to(cuda)
+            layer_devices.append(cuda)
+        except RuntimeError:
+            try:
+                layer.to(cpu)
+            except Exception:  # noqa: BLE001
+                pass
+            torch.cuda.empty_cache()
+            layer_devices.append(cpu)
+
+    gpu_layers = sum(1 for d in layer_devices if d.type == "cuda")
+    if gpu_layers == 0:
+        log.warning("Not enough VRAM for any decoder layer; running on CPU")
         return model
+
+    tail = layer_devices[-1]
+    if getattr(inner, "norm", None) is not None:
+        inner.norm.to(tail)
+    head_device = tail
+    try:
+        model.lm_head.to(tail)
+    except RuntimeError:
+        model.lm_head.to(cpu)
+        head_device = cpu
+    torch.cuda.empty_cache()
+
+    memo: dict[tuple[int, str], Any] = {}
+
+    def _move(value: Any, device: torch.device) -> Any:
+        if torch.is_tensor(value):
+            if value.device == device:
+                return value
+            key = (id(value), str(device))
+            cached = memo.get(key)
+            if cached is not None:
+                return cached
+            moved = value.to(device)
+            memo[key] = moved
+            return moved
+        if isinstance(value, tuple):
+            moved = tuple(_move(v, device) for v in value)
+            return type(value)(*moved) if hasattr(value, "_fields") else moved
+        if isinstance(value, list):
+            return [_move(v, device) for v in value]
+        if isinstance(value, dict):
+            return {k: _move(v, device) for k, v in value.items()}
+        return value
+
+    def _make_hook(device: torch.device):
+        def hook(module: Any, args: tuple[Any, ...], kwargs: dict[str, Any]):
+            new_args = tuple(_move(a, device) for a in args)
+            new_kwargs = {k: _move(v, device) for k, v in kwargs.items()}
+            return new_args, new_kwargs
+
+        return hook
+
+    for layer, device in zip(layers, layer_devices):
+        layer.register_forward_pre_hook(_make_hook(device), with_kwargs=True)
+    if head_device.type == "cpu" and getattr(model, "lm_head", None) is not None:
+        model.lm_head.register_forward_pre_hook(_make_hook(cpu), with_kwargs=True)
+    model.register_forward_pre_hook(lambda module, args, kwargs: memo.clear() or None, with_kwargs=True)
+    log.info("LittleBit: %d/%d decoder layers on GPU; head on %s", gpu_layers, len(layer_devices), head_device)
+    return model
 
 
 _QUANT_SUFFIXES = {"U", "V", "u1", "u2", "v1", "v2", "U_R", "V_R", "u1_R", "u2_R", "v1_R", "v2_R"}
