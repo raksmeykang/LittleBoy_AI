@@ -143,6 +143,8 @@ def _gpu_status() -> dict[str, Any] | None:
             "name": torch.cuda.get_device_name(0),
             "used_gb": round((total - free) / 2**30, 1),
             "total_gb": round(total / 2**30, 1),
+            "allocated_gb": round(torch.cuda.memory_allocated() / 2**30, 2),
+            "reserved_gb": round(torch.cuda.memory_reserved() / 2**30, 2),
         }
     except Exception:  # noqa: BLE001
         return None

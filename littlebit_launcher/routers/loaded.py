@@ -183,4 +183,12 @@ def unload_loaded(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         unload(entry.model_path or entry.model_ref)
 
     manager.remove(key)
+    # Release any cached GPU blocks regardless of engine.
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
     return {"ok": True, "id": key}
