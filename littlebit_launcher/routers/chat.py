@@ -102,13 +102,23 @@ async def _events(
         async with request.app.state.generation_lock:
             iterator = engine.stream(ctx, messages, params)
             streaming = False
+            loaded.phase(loaded_key, "reading")
+            first_at: float | None = None
             while True:
+                wait_started = time.time()
                 text = await asyncio.to_thread(_next_token, iterator)
                 if text is _END:
                     break
                 if text:
                     if not streaming:
+                        first_at = time.time()
                         loaded.streaming(loaded_key)
+                        loaded.phase(
+                            loaded_key,
+                            "generating",
+                            prompt_tokens=getattr(ctx, "prompt_tokens", None),
+                            prefill_s=max(0.0, first_at - wait_started),
+                        )
                         streaming = True
                     loaded.chunk(loaded_key)
                     yield {"type": "delta", "text": text}

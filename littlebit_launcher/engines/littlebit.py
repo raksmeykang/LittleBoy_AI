@@ -425,6 +425,7 @@ class LittleBitEngine(Engine):
             prompt = "\n".join(f"{m.role}: {m.content}" for m in messages) + "\nassistant:"
 
         inputs = tokenizer(prompt, return_tensors="pt")
+        ctx.prompt_tokens = int(inputs["input_ids"].shape[-1])
         device = getattr(model, "device", "cpu")
         inputs = {k: v.to(device) for k, v in inputs.items() if hasattr(v, "to")}
 

@@ -39,6 +39,9 @@ class LoadedModel:
     error: str = ""
     progress: float = 0.0
     message: str = ""
+    phase: str = ""
+    prompt_tokens: int = 0
+    prefill_s: float = 0.0
 
     def public(self) -> dict[str, Any]:
         return {
@@ -56,6 +59,9 @@ class LoadedModel:
             "error": self.error,
             "progress": round(self.progress, 1),
             "message": self.message,
+            "phase": self.phase,
+            "prompt_tokens": self.prompt_tokens,
+            "prefill_s": round(self.prefill_s, 2),
         }
 
 
@@ -133,10 +139,25 @@ class LoadedModels:
                 entry.state = "streaming"
                 # Per-request counters: reset when this request's stream starts.
                 entry.chunks = 0
+                entry.phase = "reading"
+                entry.prompt_tokens = 0
+                entry.prefill_s = 0.0
                 entry.started_at = time.time()
                 entry.progress = max(entry.progress, 95.0)
                 entry.message = "Streaming response…"
                 entry.last_used = time.time()
+
+    def phase(self, key: str, name: str, prompt_tokens: int | None = None, prefill_s: float | None = None) -> None:
+        with self._lock:
+            entry = self._models.get(key)
+            if not entry:
+                return
+            entry.phase = name
+            if prompt_tokens:
+                entry.prompt_tokens = int(prompt_tokens)
+            if prefill_s is not None:
+                entry.prefill_s = float(prefill_s)
+            entry.last_used = time.time()
 
     def chunk(self, key: str) -> None:
         with self._lock:

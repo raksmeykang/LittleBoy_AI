@@ -903,10 +903,16 @@ function renderMonitor() {
 
   const elapsed = live ? elapsedSeconds(live) : null;
   const answerRate = live && elapsed && elapsed > 1 ? Number(live.chunks) / elapsed : null;
-  const phase = live ? "streaming" : entries.some((m) => m.state === "loading") ? "loading" : entries.length ? "loaded" : "idle";
+  const reading = live?.phase === "reading";
+  const prefillRate = live && Number(live.prompt_tokens) > 0 && Number(live.prefill_s) > 0
+    ? Number(live.prompt_tokens) / Number(live.prefill_s)
+    : null;
+  const phase = live ? (live.phase || "streaming") : entries.some((m) => m.state === "loading") ? "loading" : entries.length ? "loaded" : "idle";
   badge.textContent = phase;
-  hero.innerHTML = `${formatSpeed(answerRate)} <span class="monitor-unit">tok/s</span>`;
-  rates.textContent = `Prompt -- tok/s · Answer ${formatSpeed(answerRate)} tok/s`;
+  hero.innerHTML = `${formatSpeed(reading ? null : answerRate)} <span class="monitor-unit">tok/s</span>`;
+  rates.textContent = reading
+    ? `Reading prompt… ${Math.round(elapsed || 0)}s`
+    : `Prompt ${formatSpeed(prefillRate)} tok/s · Answer ${formatSpeed(answerRate)} tok/s`;
   spark.textContent = sparkline(state.speedHistory || []);
   spark.title = (state.speedHistory || []).map((v) => v.toFixed(1)).join(", ");
 
@@ -971,7 +977,7 @@ function renderStreamStatus() {
     }
     const localPhase = state.chatPhase && state.chatPhase !== "idle" ? state.chatPhase : "";
     const loading = !localPhase && stream.state === "loading";
-    const processing = localPhase === "processing" || (!localPhase && stream.state === "loaded" && state.busy);
+    const processing = localPhase === "processing" || (!localPhase && (stream.phase === "reading" || (stream.state === "loaded" && state.busy)));
     const streaming = !loading && !processing;
     badge.textContent = loading ? "loading" : processing ? "processing" : streaming ? "streaming" : "active";
     line.className = `stream-line ${loading || processing ? "loading" : "live"}`;
