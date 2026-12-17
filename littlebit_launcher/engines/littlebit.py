@@ -179,8 +179,11 @@ class LittleBitEngine(Engine):
         from transformers import AutoConfig, AutoTokenizer  # type: ignore
         config = AutoConfig.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
         text_cfg = getattr(config, "text_config", config)
-        if not hasattr(config, "max_position_embeddings") and hasattr(text_cfg, "max_position_embeddings"):
-            setattr(config, "max_position_embeddings", text_cfg.max_position_embeddings)
+        # The official loader re-initializes rope from this config object; give it
+        # the text-model attributes it expects on nested (multimodal) configs.
+        for attr in ("max_position_embeddings", "rope_parameters", "head_dim", "hidden_size", "num_attention_heads"):
+            if not hasattr(config, attr) and hasattr(text_cfg, attr):
+                setattr(config, attr, getattr(text_cfg, attr))
         try:
             tokenizer = AutoTokenizer.from_pretrained(str(model_dir), trust_remote_code=True, local_files_only=True)
         except Exception:  # noqa: BLE001
@@ -190,138 +193,87 @@ class LittleBitEngine(Engine):
         errors: list[str] = []
         model = None
 
-        # Preferred path: build the text model, patch only modules that are really
-        # quantized in this checkpoint, remap checkpoint keys and load.
+        # Official SamsungLabs loader, with two checkpoint-specific adaptations:
+        #  - patch only modules that are actually quantized in this checkpoint
+        #  - remap multimodal (model.language_model.*) keys to the text model
         try:
-            import contextlib
-            import io
-            from transformers import AutoModelForCausalLM  # type: ignore
             from quantization.utils import quant_util as qu  # type: ignore
             from quantization.utils.quant_util import get_quant_func_and_mod  # type: ignore
 
-            with torch.device("meta"):
-                model = AutoModelForCausalLM.from_config(config, trust_remote_code=True)
-            model.to_empty(device="cpu")
-            for param in model.parameters():
-                param.data.zero_()
+            original_patch = qu.apply_littlebit_patch
+            original_load_sd = qu._load_and_process_state_dict
+            original_autoconfig = qu.AutoConfig
 
-            # to_empty leaves non-persistent buffers uninitialized; rebuild rope buffers.
-            for name, module in model.named_modules():
-                if "rotary_emb" not in name.lower() and "rope" not in name.lower():
-                    continue
-                if "config" in module.__init__.__code__.co_varnames:
-                    module.__init__(config=text_cfg)
-                elif hasattr(module, "inv_freq"):
-                    module.__init__(module.dim, getattr(module, "max_position_embeddings", getattr(text_cfg, "max_position_embeddings", 32768)), getattr(module, "base", 10000.0))
+            class _TextConfigShim:
+                """Expose nested text-model attrs the official rope fix expects."""
 
-            qfn, qmod = get_quant_func_and_mod(
-                getattr(quant_args, "quant_func", "SmoothSign"),
-                getattr(quant_args, "quant_mod", "LittleBitLinear"),
-            )
-            common = dict(
-                do_train=False,
-                quant_func=qfn,
-                residual=getattr(quant_args, "residual", False),
-                split_dim=getattr(quant_args, "split_dim", 1024),
-                eff_bit=getattr(quant_args, "eff_bit", 1.0),
-                min_split_dim=getattr(quant_args, "min_split_dim", 8),
-                use_itq=getattr(quant_args, "use_itq", False),
-                itq_n_iter=getattr(quant_args, "itq_n_iter", 50),
-            )
-            patched = 0
-            for name, module in list(model.named_modules()):
-                if type(module) is not torch.nn.Linear or name not in quant_names:
-                    continue
-                kwargs = dict(common)
-                if name.endswith(".k_proj") or name.endswith(".v_proj"):
-                    kwargs["ratio_factor"] = getattr(quant_args, "kv_factor", 1.0)
-                module.__class__ = qmod
-                module.__quant_convert__(**kwargs)
-                patched += 1
-            if quant_names and patched == 0:
-                raise RuntimeError("Checkpoint has quantized tensors but none matched this model's modules.")
+                def __init__(self, inner: Any) -> None:
+                    self._inner = inner
 
-            with contextlib.redirect_stdout(io.StringIO()):
-                state_dict, was_unpacked = qu._load_and_process_state_dict(str(model_dir), dtype)
-                state_dict = _remap_state_dict(state_dict)
-                missing, unexpected = model.load_state_dict(state_dict, strict=False, assign=True)
-                loaded_params = qu._loaded_parameters(model, missing)
-                try:
-                    qu._tie_weights(model, missing, loaded_params)
-                except Exception:  # noqa: BLE001
-                    pass
-            params = dict(model.named_parameters(remove_duplicate=False))
-            missing_params = [k for k in missing if k in params and params[k] not in loaded_params]
-            if missing_params:
-                raise RuntimeError(
-                    f"{len(missing_params)} parameter(s) were not loaded from the checkpoint, "
-                    f"e.g. {missing_params[:5]}. Refusing to report the model as loaded with zero weights."
+                def from_pretrained(self, *args: Any, **kwargs: Any) -> Any:
+                    cfg = self._inner.from_pretrained(*args, **kwargs)
+                    text = getattr(cfg, "text_config", cfg)
+                    for attr in ("max_position_embeddings", "rope_parameters", "head_dim", "hidden_size", "num_attention_heads"):
+                        if not hasattr(cfg, attr) and hasattr(text, attr):
+                            setattr(cfg, attr, getattr(text, attr))
+                    return cfg
+
+                def __getattr__(self, name: str) -> Any:
+                    return getattr(self._inner, name)
+
+            def _selective_patch(target: Any, args: Any, do_train: bool = False) -> Any:
+                quant_func, quant_mod = get_quant_func_and_mod(
+                    getattr(args, "quant_func", "SmoothSign"),
+                    getattr(args, "quant_mod", "LittleBitLinear"),
                 )
-            del state_dict, loaded_params
-            gc.collect()
-
-            for param in model.parameters():
-                if param.device.type != "meta" and param.is_floating_point() and param.dtype != dtype:
-                    param.data = param.data.to(dtype)
-            for module in model.modules():
-                if isinstance(module, qu.LittleBitLinear):
-                    if not was_unpacked:
-                        for name in ("U", "V", "U_R", "V_R"):
-                            param = getattr(module, name, None)
-                            if param is not None and param.device.type != "meta":
-                                param.data = module.quant_func(param.data)
-                    module._binarized = True
-            for name, module in model.named_modules():
-                for param_name, param in list(module.named_parameters(recurse=False)):
-                    if param.device.type == "meta":
-                        new_param = torch.nn.Parameter(torch.zeros_like(param, device="cpu", dtype=dtype), requires_grad=param.requires_grad)
-                        setattr(module, param_name, new_param)
-            if hasattr(model, "lm_head") and model.lm_head is not None:
-                model.lm_head.to(dtype)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"compat_loader: {exc}")
-            model = None
-
-        # Fallback: upstream loader (strict, so it cannot silently load zeros).
-        if model is None:
-            try:
-                from quantization.utils.quant_util import load_quantized_model  # type: ignore
-                kwargs: dict[str, Any] = {}
-                sig = inspect.signature(load_quantized_model)
-                if "model_path" in sig.parameters:
-                    kwargs["model_path"] = str(model_dir)
-                if "quant_args" in sig.parameters:
-                    kwargs["quant_args"] = quant_args
-                if "torch_dtype" in sig.parameters:
-                    kwargs["torch_dtype"] = dtype
-                if "device" in sig.parameters:
-                    kwargs["device"] = "cpu"
-                if "fold" in sig.parameters:
-                    kwargs["fold"] = False
-                if "strict" in sig.parameters:
-                    kwargs["strict"] = True
-                if "trust_remote_code" in sig.parameters:
-                    kwargs["trust_remote_code"] = True
-                model = load_quantized_model(**kwargs)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"quant_util.load_quantized_model: {exc}")
-                model = None
-
-        # Fallback: some forks expose loader functions with different names.
-        if model is None:
-            try:
-                from quantization.utils import quant_util as qu  # type: ignore
-                for name in ("load_littlebit_model", "load_model"):
-                    fn = getattr(qu, name, None)
-                    if not callable(fn):
+                common = dict(
+                    do_train=do_train,
+                    quant_func=quant_func,
+                    residual=getattr(args, "residual", False),
+                    split_dim=getattr(args, "split_dim", 1024),
+                    eff_bit=getattr(args, "eff_bit", 1.0),
+                    min_split_dim=getattr(args, "min_split_dim", 8),
+                    use_itq=getattr(args, "use_itq", False),
+                    itq_n_iter=getattr(args, "itq_n_iter", 50),
+                )
+                patched = 0
+                for name, module in list(target.named_modules()):
+                    if type(module) is not torch.nn.Linear or name not in quant_names or "lm_head" in name:
                         continue
-                    try:
-                        model = fn(str(model_dir), quant_args)
-                        break
-                    except Exception as exc:  # noqa: BLE001
-                        errors.append(f"{name}: {exc}")
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"quant_util fallback: {exc}")
+                    kwargs = dict(common)
+                    if name.endswith(".k_proj") or name.endswith(".v_proj"):
+                        kwargs["ratio_factor"] = getattr(args, "kv_factor", 1.0)
+                    module.__class__ = quant_mod
+                    module.__quant_convert__(**kwargs)
+                    patched += 1
+                if quant_names and patched == 0:
+                    raise RuntimeError("Checkpoint has quantized tensors but none matched this model's modules.")
+                return target
+
+            def _load_remapped(path: str, torch_dtype: Any) -> tuple[dict[str, Any], bool]:
+                state_dict, was_unpacked = original_load_sd(path, torch_dtype)
+                return _remap_state_dict(state_dict), was_unpacked
+
+            qu.apply_littlebit_patch = _selective_patch
+            qu._load_and_process_state_dict = _load_remapped
+            qu.AutoConfig = _TextConfigShim(original_autoconfig)
+            try:
+                model = qu.load_quantized_model(
+                    model_path=str(model_dir),
+                    quant_args=quant_args,
+                    torch_dtype=dtype,
+                    device="cpu",
+                    fold=False,
+                    strict=True,
+                    trust_remote_code=True,
+                )
+            finally:
+                qu.apply_littlebit_patch = original_patch
+                qu._load_and_process_state_dict = original_load_sd
+                qu.AutoConfig = original_autoconfig
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"official loader: {exc}")
+            model = None
 
         if model is None:
             hint = " ".join(errors[-2:]) if errors else "unknown loader error"
