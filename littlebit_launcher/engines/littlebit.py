@@ -43,6 +43,14 @@ def _dispatch_model(model: Any) -> Any:
 
     layer_devices: list[torch.device] = []
     for layer in layers:
+        # Keep headroom for the KV cache and activations during generation.
+        try:
+            free, _total = torch.cuda.mem_get_info()
+        except Exception:  # noqa: BLE001
+            free = 0
+        if free < 1024 * 1024 * 1024:
+            layer_devices.append(cpu)
+            continue
         try:
             layer.to(cuda)
             layer_devices.append(cuda)
@@ -253,7 +261,8 @@ class LittleBitEngine(Engine):
         repo = _ensure_repo(ctx.settings)
         _ensure_import_path(repo)
         model_dir = Path(ctx.model_path).parent
-        dtype = getattr(torch, "bfloat16", torch.float16)
+        # Turing and newer GPUs accelerate fp16 with tensor cores; bf16 is emulated there.
+        dtype = torch.float16 if torch.cuda.is_available() else getattr(torch, "bfloat16", torch.float16)
 
         missing_deps = [m for m in ("transformers", "safetensors") if importlib.util.find_spec(m) is None]
         if missing_deps:
@@ -350,7 +359,7 @@ class LittleBitEngine(Engine):
                     quant_args=quant_args,
                     torch_dtype=dtype,
                     device="cpu",
-                    fold=False,
+                    fold=True,
                     strict=True,
                     trust_remote_code=True,
                 )
@@ -361,10 +370,19 @@ class LittleBitEngine(Engine):
         except Exception as exc:  # noqa: BLE001
             errors.append(f"official loader: {exc}")
             model = None
+            try:
+                torch.cuda.empty_cache()
+            except Exception:  # noqa: BLE001
+                pass
 
         if model is None:
+            joined = " ".join(errors)
             if errors:
                 logging.getLogger(__name__).warning("LittleBit load failed: %s", " ".join(errors[-3:]))
+            if "incomplete metadata" in joined or "file not fully covered" in joined:
+                raise EngineUnavailable(
+                    "The model files are incomplete (a download was interrupted). Re-download the model or verify its files."
+                )
             raise EngineUnavailable(
                 "This model could not be loaded. It may need a different LittleBit runtime or more memory."
             )
@@ -396,11 +414,13 @@ class LittleBitEngine(Engine):
             raise EngineUnavailable("PyTorch is required for LittleBit inference.") from exc
 
         if hasattr(tokenizer, "apply_chat_template"):
-            prompt = tokenizer.apply_chat_template(
-                [{"role": m.role, "content": m.content} for m in messages],
-                tokenize=False,
-                add_generation_prompt=True,
-            )
+            chat = [{"role": m.role, "content": m.content} for m in messages]
+            try:
+                # Reasoning templates add a long thinking block to every prompt;
+                # this model is too slow to spend it on hidden reasoning.
+                prompt = tokenizer.apply_chat_template(chat, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+            except TypeError:
+                prompt = tokenizer.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
         else:
             prompt = "\n".join(f"{m.role}: {m.content}" for m in messages) + "\nassistant:"
 
