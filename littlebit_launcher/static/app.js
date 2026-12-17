@@ -849,16 +849,86 @@ function bindModels() {
   $("#import-btn").addEventListener("click", importLocal);
 }
 
+function formatSpeed(value) {
+  return Number.isFinite(value) ? value.toFixed(1) : "--";
+}
+
+function sparkline(values, width = 30) {
+  const glyphs = "▁▂▃▄▅▆▇█";
+  const vals = values.slice(-width);
+  if (!vals.length) return "";
+  const max = Math.max(...vals, 0.001);
+  return vals.map((v) => glyphs[Math.min(7, Math.max(0, Math.round((v / max) * 7)))]).join("");
+}
+
+function elapsedSeconds(entry) {
+  const started = Date.parse(entry?.started_at || "");
+  return Number.isFinite(started) ? Math.max(0, (Date.now() - started) / 1000) : null;
+}
+
+function renderMonitor() {
+  const table = $("#monitor-table");
+  if (!table) return;
+  const entries = (state.loaded?.models || []).filter((m) => !isMediaItem(m));
+  const live = entries.find((m) => m.state === "streaming");
+  const badge = $("#monitor-state");
+  const hero = $("#monitor-hero");
+  const rates = $("#monitor-rates");
+  const spark = $("#monitor-spark");
+
+  const elapsed = live ? elapsedSeconds(live) : null;
+  const answerRate = live && elapsed && elapsed > 1 ? Number(live.chunks) / elapsed : null;
+  const phase = live ? "streaming" : entries.some((m) => m.state === "loading") ? "loading" : entries.length ? "loaded" : "idle";
+  badge.textContent = phase;
+  hero.innerHTML = `${formatSpeed(answerRate)} <span class="monitor-unit">tok/s</span>`;
+  rates.textContent = `Prompt -- tok/s · Answer ${formatSpeed(answerRate)} tok/s`;
+  spark.textContent = sparkline(state.speedHistory || []);
+  spark.title = (state.speedHistory || []).map((v) => v.toFixed(1)).join(", ");
+
+  if (!entries.length) {
+    table.innerHTML = `<p class="muted small">No model activity yet. Load a model or send a chat message.</p>`;
+    return;
+  }
+  table.innerHTML = entries.map((m) => {
+    const active = ["loading", "streaming"].includes(m.state);
+    const secs = active ? elapsedSeconds(m) : null;
+    const tps = m.state === "streaming" && secs && secs > 1 ? Number(m.chunks) / secs : null;
+    return `<div class="row${active ? " selected" : ""}">
+      <div class="row-main">
+        <div class="row-title">${escapeHtml(m.name)}</div>
+        <div class="row-sub">${escapeHtml(m.engine_label || m.engine)} · ${statusBadge(m.state)} ${escapeHtml(m.message || "")}</div>
+      </div>
+      <div class="row-actions muted small">
+        <span>${Number(m.chunks) || 0} tok</span>
+        <span>${formatSpeed(tps)} tok/s</span>
+        <span>${secs === null ? "--" : Math.round(secs) + "s"}</span>
+      </div>
+    </div>`;
+  }).join("");
+}
+
 async function refreshLoaded() {
   const data = await fetchLoaded();
   state.loaded = data;
-  if (data.streaming) state.streaming = data.streaming;
+  state.streaming = data.streaming || null;
   const sig = (data.models || []).map((m) => `${m.id}:${m.state}`).join("|");
   if (sig !== state.loadedSignature) {
     state.loadedSignature = sig;
     renderChatModelOptions();
   }
+  const live = (data.models || []).find((m) => m.state === "streaming");
+  if (live) {
+    const secs = elapsedSeconds(live);
+    if (secs && secs > 1) {
+      state.speedHistory = state.speedHistory || [];
+      state.speedHistory.push(Number(live.chunks) / secs);
+      if (state.speedHistory.length > 40) state.speedHistory.shift();
+    }
+  } else {
+    state.speedHistory = [];
+  }
   renderLoadedModels();
+  renderMonitor();
   renderStreamStatus();
   return data;
 }

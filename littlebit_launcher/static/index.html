@@ -133,6 +133,14 @@
 
       <!-- ---------------------------------------------------- LOADED MODELS -->
       <section id="page-loaded" class="page">
+        <div class="card" id="monitor-card">
+          <div class="card-head"><h2>Monitor</h2><span id="monitor-state" class="badge">idle</span></div>
+          <div id="monitor-hero" class="monitor-hero">-- <span class="monitor-unit">tok/s</span></div>
+          <div id="monitor-rates" class="muted small">Prompt -- tok/s · Answer -- tok/s</div>
+          <div id="monitor-spark" class="monitor-spark" aria-hidden="true"></div>
+          <div id="monitor-table" class="list"></div>
+        </div>
+
         <div class="card">
           <div class="card-head"><h2>Loaded models</h2><span id="loaded-count" class="badge">0</span></div>
           <p class="muted small">Models held in memory by local engines or used by remote engines. Unloading frees local caches and asks Ollama-compatible servers to release the model.</p>
