@@ -6,7 +6,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const PAGE_META = {
   chat: ["Chat", "Talk to a locally running model."],
   models: ["LLM Models", "Fetch, manage and select LittleBit, Strata and MLX models."],
-  "loaded-models": ["LLM Models · Loaded", "Inspect models held in memory and unload them."],
+  "loaded-models": ["Loaded Models", "Models held in memory across all engines. Unload them here."],
   "littlebit-models": ["LLM Models · LittleBit", "LittleBit GGUF and sub-1-bit model downloads."],
   "strata-models": ["LLM Models · Strata", "Download and launch Strata packs."],
   "mlx-models": ["LLM Models · MLX", "Apple Silicon MLX model repositories."],
