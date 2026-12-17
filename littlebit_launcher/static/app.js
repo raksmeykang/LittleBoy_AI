@@ -731,9 +731,13 @@ async function sendChat() {
   addMessage("user", text);
   input.value = "";
   state.busy = true;
+  state.chatPhase = "processing";
+  state.chatStarted = Date.now();
+  state.chatTokens = 0;
   $("#send-btn").disabled = true;
   $("#stop-btn").classList.remove("hidden");
-  const assistant = addMessage("assistant", "…");
+  renderStreamStatus();
+  const assistant = addMessage("assistant", "processing prompt…");
 
   state.controller = new AbortController();
   let full = "";
@@ -776,9 +780,11 @@ async function sendChat() {
         state.streaming = { ...state.streaming, state: "streaming" };
         renderStreamStatus();
       }
-      if (!started) { assistant.body.textContent = ""; started = true; }
+      if (!started) { assistant.body.textContent = ""; started = true; state.chatPhase = "streaming"; }
+      state.chatTokens = (state.chatTokens || 0) + 1;
       full += delta;
       assistant.body.textContent = full;
+      renderStreamStatus();
       $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
     });
     assistant.body.innerHTML = formatContent(full);
@@ -794,6 +800,9 @@ async function sendChat() {
     toast(err.message, "error");
   } finally {
     state.busy = false;
+    state.chatPhase = "idle";
+    state.chatStarted = null;
+    state.chatTokens = 0;
     state.controller = null;
     state.streaming = null;
     if (state.loaded) state.loaded.streaming = null;
@@ -834,16 +843,25 @@ function renderStreamStatus() {
       line.innerHTML = `<span class="muted small">${escapeHtml(empty)}</span>`;
       return;
     }
-    const loading = stream.state === "loading";
-    badge.textContent = loading ? "loading" : stream.state === "streaming" ? "streaming" : "active";
-    line.className = `stream-line ${loading ? "loading" : "live"}`;
+    const localPhase = state.chatPhase && state.chatPhase !== "idle" ? state.chatPhase : "";
+    const loading = !localPhase && stream.state === "loading";
+    const processing = localPhase === "processing" || (!localPhase && stream.state === "loaded" && state.busy);
+    const streaming = !loading && !processing;
+    badge.textContent = loading ? "loading" : processing ? "processing" : streaming ? "streaming" : "active";
+    line.className = `stream-line ${loading || processing ? "loading" : "live"}`;
     const name = stream.name || stream.model_ref || "Unknown model";
     const engine = stream.engine_label || stream.engine || "";
-    const tokens = Number(stream.chunks) || 0;
-    line.innerHTML = `${loading ? '<span class="spinner" aria-hidden="true"></span>' : "<span aria-hidden=\"true\">●</span>"}
-      <span class="stream-name">${loading ? "Loading" : "Streaming from"} ${escapeHtml(name)}</span>
+    const tokens = state.chatTokens || Number(stream.chunks) || 0;
+    const startMs = state.chatStarted || Date.parse(stream.started_at || "");
+    const elapsed = Number.isFinite(startMs) ? Math.max(0, (Date.now() - startMs) / 1000) : null;
+    const speed = streaming && elapsed && elapsed > 3 && tokens ? ` · ${(tokens / elapsed).toFixed(1)} tok/s` : "";
+    const label = loading ? "Loading" : processing ? "Processing prompt…" : "Streaming from";
+    line.innerHTML = `${loading || processing ? '<span class="spinner" aria-hidden="true"></span>' : "<span aria-hidden=\"true\">●</span>"}
+      <span class="stream-name">${label} ${escapeHtml(name)}</span>
       ${engine ? `<span class="stream-engine">· ${escapeHtml(engine)}</span>` : ""}
-      ${tokens ? `<span class="stream-engine">· ${tokens} token${tokens === 1 ? "" : "s"}</span>` : ""}`;
+      ${streaming && tokens ? `<span class="stream-engine">· ${tokens} token${tokens === 1 ? "" : "s"}</span>` : ""}
+      ${speed}
+      ${elapsed !== null && (loading || processing || streaming) ? `<span class="stream-engine">· ${Math.round(elapsed)}s</span>` : ""}`;
   };
   paint($("#loaded-streaming"), $("#loaded-stream-state"), emptyLoaded);
   paint($("#model-streaming"), $("#model-stream-state"), emptyModels);
