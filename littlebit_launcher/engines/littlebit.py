@@ -72,7 +72,13 @@ def _dispatch_model(model: Any) -> Any:
         inner.norm.to(tail)
     head_device = tail
     try:
-        model.lm_head.to(tail)
+        head_bytes = sum(param.numel() * param.element_size() for param in model.lm_head.parameters())
+        free, _total = torch.cuda.mem_get_info()
+        if tail.type == "cuda" and free > head_bytes + 512 * 1024 * 1024:
+            model.lm_head.to(tail)
+        else:
+            model.lm_head.to(cpu)
+            head_device = cpu
     except RuntimeError:
         model.lm_head.to(cpu)
         head_device = cpu
