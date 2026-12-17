@@ -133,13 +133,6 @@
 
       <!-- ---------------------------------------------------- LOADED MODELS -->
       <section id="page-loaded" class="page">
-        <div class="card stream-card" id="loaded-stream-card">
-          <div class="card-head"><h2>Streaming now</h2><span id="loaded-stream-state" class="badge">idle</span></div>
-          <div id="loaded-streaming" class="stream-line">
-            <span class="muted small">No active stream. Start a chat to load a model.</span>
-          </div>
-        </div>
-
         <div class="card">
           <div class="card-head"><h2>Loaded models</h2><span id="loaded-count" class="badge">0</span></div>
           <p class="muted small">Models held in memory by local engines or used by remote engines. Unloading frees local caches and asks Ollama-compatible servers to release the model.</p>
@@ -149,13 +142,6 @@
 
       <!-- ----------------------------------------------------------- MODELS -->
       <section id="page-models" class="page">
-        <div class="card stream-card" id="model-stream-card">
-          <div class="card-head"><h2>Streaming now</h2><span id="model-stream-state" class="badge">idle</span></div>
-          <div id="model-streaming" class="stream-line">
-            <span class="muted small">No active stream. Select a model in Chat to start streaming.</span>
-          </div>
-        </div>
-
         <div class="card" id="llm-storage-card">
           <div class="card-head"><h2>LLM model library</h2><span class="muted small">Manual directory · downloads + scan</span></div>
           <p class="muted small">Choose where GGUF/Strata/MLX downloads are stored. Scanning adds existing model files from this directory and its subfolders to the library.</p>
@@ -463,6 +449,13 @@ python run.py configs/your-lora-config.yml</pre>
       </section>
     </main>
   </div>
+
+  <footer class="app-footer" aria-live="polite">
+    <span id="app-stream-state" class="badge">idle</span>
+    <div id="app-streaming" class="stream-line">
+      <span class="muted small">No active stream.</span>
+    </div>
+  </footer>
 
   <div id="toast" class="toast hidden"></div>
   <script src="/assets/app.js"></script>

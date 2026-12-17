@@ -131,6 +131,9 @@ class LoadedModels:
             entry = self._models.get(key)
             if entry:
                 entry.state = "streaming"
+                # Per-request counters: reset when this request's stream starts.
+                entry.chunks = 0
+                entry.started_at = time.time()
                 entry.progress = max(entry.progress, 95.0)
                 entry.message = "Streaming response…"
                 entry.last_used = time.time()

@@ -759,6 +759,7 @@ async function sendChat() {
   state.busy = true;
   state.chatPhase = "processing";
   state.chatStarted = Date.now();
+  state.chatFirstTokenAt = null;
   state.chatTokens = 0;
   $("#send-btn").disabled = true;
   $("#stop-btn").classList.remove("hidden");
@@ -806,7 +807,7 @@ async function sendChat() {
         state.streaming = { ...state.streaming, state: "streaming" };
         renderStreamStatus();
       }
-      if (!started) { assistant.body.textContent = ""; started = true; state.chatPhase = "streaming"; }
+      if (!started) { assistant.body.textContent = ""; started = true; state.chatPhase = "streaming"; state.chatFirstTokenAt = Date.now(); }
       state.chatTokens = (state.chatTokens || 0) + 1;
       full += delta;
       assistant.body.textContent = full;
@@ -828,6 +829,7 @@ async function sendChat() {
     state.busy = false;
     state.chatPhase = "idle";
     state.chatStarted = null;
+    state.chatFirstTokenAt = null;
     state.chatTokens = 0;
     state.controller = null;
     state.streaming = null;
@@ -864,8 +866,6 @@ async function refreshLoaded() {
 function renderStreamStatus() {
   const raw = state.streaming || state.loaded?.streaming;
   const stream = raw && !isMediaItem(raw) ? raw : null;
-  const emptyLoaded = "No active stream. Start a chat to load a model.";
-  const emptyModels = "No active stream. Select a model in Chat to start streaming.";
   const paint = (line, badge, empty) => {
     if (!line || !badge) return;
     if (!stream) {
@@ -886,7 +886,9 @@ function renderStreamStatus() {
     const tokens = state.chatTokens || Number(stream.chunks) || 0;
     const startMs = state.chatStarted || Date.parse(stream.started_at || "");
     const elapsed = Number.isFinite(startMs) ? Math.max(0, (Date.now() - startMs) / 1000) : null;
-    const speed = streaming && elapsed && elapsed > 3 && tokens ? ` · ${(tokens / elapsed).toFixed(1)} tok/s` : "";
+    const speedStart = state.chatFirstTokenAt || startMs;
+    const speedSeconds = Number.isFinite(speedStart) ? Math.max(0, (Date.now() - speedStart) / 1000) : null;
+    const speed = streaming && speedSeconds && speedSeconds > 1 && tokens ? ` · ${(tokens / speedSeconds).toFixed(1)} tok/s` : "";
     const label = loading ? "Loading" : processing ? "Processing prompt…" : "Streaming from";
     line.innerHTML = `${loading || processing ? '<span class="spinner" aria-hidden="true"></span>' : "<span aria-hidden=\"true\">●</span>"}
       <span class="stream-name">${label} ${escapeHtml(name)}</span>
@@ -895,8 +897,7 @@ function renderStreamStatus() {
       ${speed}
       ${elapsed !== null && (loading || processing || streaming) ? `<span class="stream-engine">· ${Math.round(elapsed)}s</span>` : ""}`;
   };
-  paint($("#loaded-streaming"), $("#loaded-stream-state"), emptyLoaded);
-  paint($("#model-streaming"), $("#model-stream-state"), emptyModels);
+  paint($("#app-streaming"), $("#app-stream-state"), "No active stream.");
 }
 
 function renderLoadedModels() {
