@@ -523,8 +523,33 @@ async function refreshAll() {
   }
 }
 
+function renderSystemFooter() {
+  const host = $("#app-hardware");
+  if (!host) return;
+  const sys = state.system;
+  if (!sys) { host.textContent = ""; return; }
+  const parts = [];
+  if (Number.isFinite(sys.cpu_percent)) parts.push(`CPU ${sys.cpu_percent}%`);
+  if (sys.memory?.total_gb) parts.push(`RAM ${sys.memory.used_gb}/${sys.memory.total_gb} GB`);
+  if (sys.gpu) parts.push(`GPU ${sys.gpu.used_gb}/${sys.gpu.total_gb} GB`);
+  host.innerHTML = parts.map((part) => `<span>${escapeHtml(part)}</span>`).join("");
+}
+
+async function refreshSystem() {
+  const now = Date.now();
+  if (now - (state.systemAt || 0) < 5000) return;
+  state.systemAt = now;
+  try {
+    state.system = await api("/api/system");
+  } catch (_) {
+    return;
+  }
+  renderSystemFooter();
+}
+
 async function poll() {
   try {
+    await refreshSystem();
     if (reconnectTimer) {
       await refreshAll();
       return;

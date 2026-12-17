@@ -7,12 +7,20 @@ services:
       args:
         LITTLEBIT_SOURCE_STAMP: ${LITTLEBIT_SOURCE_STAMP:-0}
     restart: unless-stopped
+    devices:
+      - /dev/nvidia0:/dev/nvidia0
+      - /dev/nvidiactl:/dev/nvidiactl
+      - /dev/nvidia-uvm:/dev/nvidia-uvm
+      - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools
     ports:
       - "${LITTLEBIT_BIND:-127.0.0.1}:8765:8765"
     volumes:
       - littlebit-data:/data
       - "${LITTLEBIT_LLM_MODELS_HOST_DIR:-/tmp}:/host/llm-models"
       - "${LITTLEBIT_COMFY_MODELS_HOST_DIR:-/tmp}:/host/comfy-models"
+      - /usr/lib/x86_64-linux-gnu/libcuda.so.1:/usr/lib/x86_64-linux-gnu/libcuda.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1:/usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1:ro
     environment:
       LITTLEBIT_HOST: 0.0.0.0
       LITTLEBIT_PORT: 8765

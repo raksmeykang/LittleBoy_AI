@@ -24,6 +24,31 @@ from .base import ChatMessage, Engine, EngineContext, EngineUnavailable, Generat
 
 LITTLEBIT_REPO = "https://github.com/SamsungLabs/LittleBit.git"
 
+def _dispatch_model(model: Any) -> Any:
+    """Place as much of the model on the GPU as fits, keeping the rest in RAM."""
+    import logging
+    import torch  # type: ignore
+
+    log = logging.getLogger(__name__)
+    if not torch.cuda.is_available():
+        return model
+    try:
+        from accelerate import dispatch_model, infer_auto_device_map  # type: ignore
+    except Exception as exc:  # noqa: BLE001
+        log.warning("GPU found but accelerate is unavailable (%s); running on CPU", exc)
+        return model
+    layers = getattr(getattr(model, "model", None), "layers", None)
+    no_split = [type(layers[0]).__name__] if layers else []
+    max_memory = {0: "6GiB", "cpu": "40GiB"}
+    try:
+        device_map = infer_auto_device_map(model, max_memory=max_memory, no_split_module_classes=no_split)
+        log.info("Dispatching LittleBit model across devices: %s", device_map)
+        return dispatch_model(model, device_map=device_map)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not offload model to GPU (%s); running on CPU", exc)
+        return model
+
+
 _QUANT_SUFFIXES = {"U", "V", "u1", "u2", "v1", "v2", "U_R", "V_R", "u1_R", "u2_R", "v1_R", "v2_R"}
 
 
@@ -285,6 +310,7 @@ class LittleBitEngine(Engine):
             )
 
         model.eval()
+        model = _dispatch_model(model)
         # Real verification: a forward pass must succeed and produce finite logits
         # before this model is reported as loaded.
         with torch.no_grad():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import webbrowser
 from typing import Any
 
@@ -90,6 +91,72 @@ def engines(request: Request) -> dict[str, Any]:
             "Availability is checked live (Ollama is pinged over HTTP)."
         ),
     }
+
+
+_last_cpu_sample: dict[str, tuple[float, float]] = {}
+
+
+def _cpu_percent() -> float | None:
+    try:
+        fields = Path("/proc/stat").read_text().splitlines()[0].split()
+        values = [float(v) for v in fields[1:]]
+        idle = values[3] + (values[4] if len(values) > 4 else 0.0)
+        total = sum(values)
+    except Exception:  # noqa: BLE001
+        return None
+    previous = _last_cpu_sample.get("sample")
+    _last_cpu_sample["sample"] = (total, idle)
+    if not previous:
+        return None
+    total_delta = total - previous[0]
+    idle_delta = idle - previous[1]
+    if total_delta <= 0:
+        return None
+    return round(100.0 * (1.0 - idle_delta / total_delta), 1)
+
+
+def _memory() -> dict[str, float]:
+    info: dict[str, float] = {}
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            name, _, rest = line.partition(":")
+            parts = rest.strip().split()
+            if parts:
+                info[name] = float(parts[0]) / 1024 / 1024  # GiB
+    except Exception:  # noqa: BLE001
+        return {}
+    total = info.get("MemTotal", 0.0)
+    available = info.get("MemAvailable", 0.0)
+    return {"total_gb": round(total, 1), "used_gb": round(max(0.0, total - available), 1)}
+
+
+def _gpu_status() -> dict[str, Any] | None:
+    """Report GPU memory only when CUDA is already initialized (never force it)."""
+    try:
+        import sys
+
+        torch = sys.modules.get("torch")
+        if torch is None or not torch.cuda.is_available() or not torch.cuda.is_initialized():
+            return None
+        free, total = torch.cuda.mem_get_info()
+        return {
+            "name": torch.cuda.get_device_name(0),
+            "used_gb": round((total - free) / 2**30, 1),
+            "total_gb": round(total / 2**30, 1),
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@router.get("/api/system")
+def live_system() -> dict[str, Any]:
+    """Live CPU, RAM and (when active) GPU figures for the footer."""
+    load: list[float] = []
+    try:
+        load = [round(value, 2) for value in os.getloadavg()]
+    except (OSError, AttributeError):
+        pass
+    return {"cpu_percent": _cpu_percent(), "memory": _memory(), "gpu": _gpu_status(), "load": load}
 
 
 @router.get("/api/hardware")

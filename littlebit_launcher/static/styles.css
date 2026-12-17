@@ -302,3 +302,5 @@ body { padding-bottom: 42px; }
 .monitor-hero { font-size: 30px; font-weight: 700; letter-spacing: -.02em; margin-top: 4px; }
 .monitor-hero .monitor-unit { font-size: 13px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
 .monitor-spark { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--accent-2); letter-spacing: 1px; min-height: 18px; margin: 8px 0 10px; }
+
+.app-footer-hw { margin-left: auto; display: flex; gap: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
