@@ -123,6 +123,9 @@ async def _events(
                     loaded.chunk(loaded_key)
                     yield {"type": "delta", "text": text}
     except Exception as exc:  # noqa: BLE001 - surfaced to the client
+        import logging
+
+        logging.getLogger(__name__).exception("Chat stream failed")
         error = friendly_error(exc)
         yield {"type": "error", "message": error}
     finally:

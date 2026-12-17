@@ -132,7 +132,7 @@ def _scan_checkpoint(model_dir: Path) -> tuple[set[str], bool]:
 
     quant_names: set[str] = set()
     language_model_prefix = False
-    for shard in sorted(model_dir.glob("model-*.safetensors")):
+    for shard in sorted(model_dir.glob("*.safetensors")):
         try:
             with safe_open(shard, framework="pt", device="cpu") as f:
                 for k in f.keys():
